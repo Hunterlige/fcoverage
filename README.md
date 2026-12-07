@@ -4,13 +4,17 @@ A fast, drop-in replacement for `coverage xml`, written in Rust. It reads the sa
 `.coverage` file and `[tool.coverage.*]` config as coverage.py 7.17.5 on CPython 3.14
 and writes the same `coverage.xml`, byte for byte apart from the timestamp.
 
-| corpus | files | `coverage xml` | `fcoverage xml` |
-|--------|------:|---------------:|----------------:|
-| Django 5.2.8 | 883 | 3.49 s | 0.052 s (67×) |
-| SymPy 1.14.0 | 1,531 | 18.72 s | 0.197 s (95×) |
+<p align="center">
+  <picture align="center">
+    <source media="(prefers-color-scheme: dark)" srcset="https://raw.githubusercontent.com/Hunterlige/fcoverage/main/assets/benchmark-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="https://raw.githubusercontent.com/Hunterlige/fcoverage/main/assets/benchmark-light.svg">
+    <img alt="Shows a bar chart with benchmark results." src="https://raw.githubusercontent.com/Hunterlige/fcoverage/main/assets/benchmark-light.svg">
+  </picture>
+</p>
 
-Apple M4 Max, 14 cores, hyperfine mean of 5 runs. See [bench/](bench/README.md) to
-reproduce.
+<p align="center">
+  <i>Writing <code>coverage.xml</code> for SymPy 1.14.0 (1,531 files, branch coverage), end to end. <a href="bench/README.md">Details</a>.</i>
+</p>
 
 ## Install
 
@@ -46,13 +50,6 @@ fcoverage stops with an error rather than write a report that could differ. It r
 
 Exclusion patterns use Rust regex syntax, and parse error messages are worded
 differently.
-
-## Correctness
-
-`uv run pytest` runs both tools over generated coverage data and asserts equal XML and
-equal per-file analysis. `bench/check.sh SOURCE_DIR WORK_DIR` does the same for any
-tree of Python files. A new coverage.py or CPython release can change the expected
-output, so rerun the checks after bumping the pin in `pyproject.toml`.
 
 ## License
 

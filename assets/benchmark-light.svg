@@ -1,0 +1,21 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 128" width="640" height="128" font-family="-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif" font-size="13">
+<line x1="130.0" y1="0" x2="130.0" y2="102" stroke="#e7e7e7" stroke-width="1"/>
+<text x="130.0" y="120" fill="#666666" text-anchor="middle">0s</text>
+<line x1="242.5" y1="0" x2="242.5" y2="102" stroke="#e7e7e7" stroke-width="1"/>
+<text x="242.5" y="120" fill="#666666" text-anchor="middle">5s</text>
+<line x1="355.0" y1="0" x2="355.0" y2="102" stroke="#e7e7e7" stroke-width="1"/>
+<text x="355.0" y="120" fill="#666666" text-anchor="middle">10s</text>
+<line x1="467.5" y1="0" x2="467.5" y2="102" stroke="#e7e7e7" stroke-width="1"/>
+<text x="467.5" y="120" fill="#666666" text-anchor="middle">15s</text>
+<line x1="580.0" y1="0" x2="580.0" y2="102" stroke="#e7e7e7" stroke-width="1"/>
+<text x="580.0" y="120" fill="#666666" text-anchor="middle">20s</text>
+<text x="118" y="21.5" fill="#191919" text-anchor="end" font-weight="600">fcoverage</text>
+<rect x="130" y="6.0" width="4.5" height="22" rx="4" fill="#257de0"/>
+<text x="142.5" y="21.5" fill="#191919" font-weight="600">0.20s</text>
+<text x="118" y="55.5" fill="#191919" text-anchor="end">fcoverage, 1 thread</text>
+<rect x="130" y="40.0" width="25.2" height="22" rx="4" fill="#c2c2c2"/>
+<text x="163.2" y="55.5" fill="#666666">1.12s</text>
+<text x="118" y="89.5" fill="#191919" text-anchor="end">coverage.py</text>
+<rect x="130" y="74.0" width="429.7" height="22" rx="4" fill="#c2c2c2"/>
+<text x="567.7" y="89.5" fill="#666666">19.1s</text>
+</svg>
