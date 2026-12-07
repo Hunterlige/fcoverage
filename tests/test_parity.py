@@ -19,7 +19,8 @@ RCFILE = ROOT / "bench" / "coverage.toml"
 def fcoverage() -> str:
     found = os.environ.get("FCOVERAGE") or shutil.which("fcoverage")
     if found:
-        return found
+        # The tests run fcoverage from a temp dir, so a relative path would miss.
+        return os.path.abspath(found)
     subprocess.run(
         [
             "cargo",
