@@ -32,9 +32,6 @@ pip install fcoverage
 fcoverage xml [--data-file PATH] [-o PATH] [--rcfile PATH]
 ```
 
-Run it where you would run `coverage xml`. It also accepts `--fail-under`, `-i`,
-`--include`, `--omit`, `--skip-empty`, and `-q`, with coverage.py's exit codes.
-
 ## How it works
 
 Most of the time `coverage xml` takes goes to analyzing source files in Python. fcoverage
