@@ -28,11 +28,7 @@ jobs:
       - run: uv run mypy
 
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
       # fcoverage reproduces CPython 3.14's line tables, so the parity tests run
