@@ -1,0 +1,12 @@
+# The config both tools read during benchmarks and parity checks. The
+# partial_branches patterns use lookahead, as real projects' do, which exercises
+# fcoverage's backtracking regex path.
+[tool.coverage.run]
+branch = true
+
+[tool.coverage.report]
+partial_branches = [
+  '#\s*(pragma|PRAGMA)[:\s]?\s*(no|NO)\s*(branch|BRANCH)',
+  '^\s*case (?!.*\bif\b).*:$',
+  '^\s*case \($',
+]

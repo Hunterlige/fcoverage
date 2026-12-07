@@ -1,0 +1,52 @@
+[build-system]
+requires = ["maturin>=1.9,<2"]
+build-backend = "maturin"
+
+[project]
+name = "fcoverage"
+version = "0.1.0"
+description = "Fast drop-in replacement for `coverage xml`"
+readme = "README.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "NOTICE"]
+authors = [{ name = "Denis Lusson", email = "denis.lusson@gmail.com" }]
+requires-python = ">=3.11"
+classifiers = [
+  "Programming Language :: Rust",
+  "Topic :: Software Development :: Testing",
+  "Topic :: Software Development :: Quality Assurance",
+]
+
+[project.urls]
+Homepage = "https://github.com/Hunterlige/fcoverage"
+
+[dependency-groups]
+dev = ["mypy", "pre-commit", "ruff", { include-group = "test" }, { include-group = "bench" }]
+# fcoverage reproduces this exact coverage.py release; the tests compare against it.
+test = ["pytest", "coverage==7.17.5"]
+# Pure-Python packages whose sources make the benchmark corpus.
+bench = ["coverage==7.17.5", "django==5.2.8", "sympy==1.14.0"]
+
+[tool.maturin]
+bindings = "bin"
+manifest-path = "crates/fcoverage/Cargo.toml"
+
+[tool.uv]
+# Rebuild the binary when the Rust sources change.
+cache-keys = [
+  { file = "pyproject.toml" },
+  { file = "crates/**/Cargo.toml" },
+  { file = "crates/**/*.rs" },
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.mypy]
+files = ["tests", "bench"]
+
+[tool.ruff]
+line-length = 88
+
+[tool.ruff.lint]
+extend-select = ["I"]
