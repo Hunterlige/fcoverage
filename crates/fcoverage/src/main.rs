@@ -30,6 +30,20 @@ use paths::GlobMatcher;
 use pyregex::LineRegex;
 use report::{Measured, Results};
 
+const COMMANDS: &str = "\
+Usage: fcoverage <command> [options]
+
+Write the report `coverage xml` or `coverage json` writes, from the same data
+file and config.
+
+Commands:
+    help        Get help on using fcoverage.
+    json        Create a JSON report of coverage results.
+    xml         Create an XML report of coverage results.
+
+Use \"fcoverage help <command>\" for detailed help on any command.
+";
+
 const USAGE: &str = "\
 Usage: fcoverage xml [options]
        fcoverage json [options]
@@ -88,11 +102,21 @@ fn parse_args(args: &[String]) -> Result<Options, String> {
     let command = match args.next().map(String::as_str) {
         Some("xml") => Command::Xml,
         Some("json") => Command::Json,
-        Some("-h" | "--help" | "help") | None => {
+        Some("help") => {
+            options.help = true;
+            options.command = match args.next().map(String::as_str) {
+                Some("xml") => Some(Command::Xml),
+                Some("json") => Some(Command::Json),
+                None => None,
+                Some(other) => return Err(format!("Unknown command: {other:?}\n\n{COMMANDS}")),
+            };
+            return Ok(options);
+        }
+        Some("-h" | "--help") | None => {
             options.help = true;
             return Ok(options);
         }
-        Some(other) => return Err(format!("Unknown command: {other:?}\n\n{USAGE}")),
+        Some(other) => return Err(format!("Unknown command: {other:?}\n\n{COMMANDS}")),
     };
     options.command = Some(command);
     let list = |value: String| {
@@ -160,9 +184,16 @@ fn main() -> ExitCode {
 
 fn run(args: &[String]) -> Result<ExitCode, String> {
     let options = parse_args(args)?;
-    let Some(command) = options.command.filter(|_| !options.help) else {
-        print!("{USAGE}");
-        return Ok(ExitCode::SUCCESS);
+    let command = match (options.command, options.help) {
+        (Some(command), false) => command,
+        (Some(_), true) => {
+            print!("{USAGE}");
+            return Ok(ExitCode::SUCCESS);
+        }
+        (None, _) => {
+            print!("{COMMANDS}");
+            return Ok(ExitCode::SUCCESS);
+        }
     };
     let cwd =
         env::current_dir().map_err(|err| format!("Couldn't find the current directory: {err}"))?;
