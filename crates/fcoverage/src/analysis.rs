@@ -7,6 +7,7 @@ use ruff_python_parser::parse_module;
 
 use crate::arcs::{self, Arc};
 use crate::pyregex::LineRegex;
+use crate::regions::{self, CodeRegion};
 use crate::source::{Source, SourceError};
 use crate::statements::{self, ExclusionRule};
 use crate::tokens::{self, Multiline};
@@ -26,6 +27,14 @@ pub struct FileAnalysis {
     pub no_branch: BTreeSet<i32>,
     /// `None` when the data holds lines only, so arcs are never asked for.
     pub arcs: Option<ArcAnalysis>,
+    /// `None` unless asked for: only the JSON report reads them.
+    pub regions: Option<FileRegions>,
+}
+
+pub struct FileRegions {
+    pub regions: Vec<CodeRegion>,
+    /// `len(source.splitlines())`.
+    pub line_count: usize,
 }
 
 pub struct ArcAnalysis {
@@ -88,9 +97,10 @@ pub fn analyze_file(
     filename: &str,
     regexes: &Regexes,
     want_arcs: bool,
+    want_regions: bool,
 ) -> Result<FileAnalysis, AnalysisError> {
     let source = Source::read(filename)?;
-    analyze(&source, filename, regexes, want_arcs)
+    analyze(&source, filename, regexes, want_arcs, want_regions)
 }
 
 pub fn analyze(
@@ -98,6 +108,7 @@ pub fn analyze(
     filename: &str,
     regexes: &Regexes,
     want_arcs: bool,
+    want_regions: bool,
 ) -> Result<FileAnalysis, AnalysisError> {
     let parsed = parse_module(&source.text).map_err(|err| {
         AnalysisError::NotPython(format!(
@@ -206,11 +217,17 @@ pub fn analyze(
         None
     };
 
+    let regions = want_regions.then(|| FileRegions {
+        regions: regions::code_regions(body, source),
+        line_count: source.splitlines_count(),
+    });
+
     Ok(FileAnalysis {
         statements,
         excluded,
         multiline,
         no_branch,
         arcs,
+        regions,
     })
 }

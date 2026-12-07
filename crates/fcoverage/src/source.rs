@@ -59,6 +59,27 @@ impl Source {
     pub fn line_count(&self) -> usize {
         self.line_starts.len()
     }
+
+    /// `len(text.splitlines())`. The text always ends with a line break, and
+    /// `\r` is already gone, so each break ends exactly one line.
+    pub fn splitlines_count(&self) -> usize {
+        self.text
+            .chars()
+            .filter(|c| {
+                matches!(
+                    c,
+                    '\n' | '\x0b'
+                        | '\x0c'
+                        | '\x1c'
+                        | '\x1d'
+                        | '\x1e'
+                        | '\u{85}'
+                        | '\u{2028}'
+                        | '\u{2029}'
+                )
+            })
+            .count()
+    }
 }
 
 /// `\r\n` and `\r` become `\n`, and form feeds become spaces (bpo-19035).

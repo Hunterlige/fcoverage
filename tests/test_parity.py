@@ -1,4 +1,4 @@
-"""fcoverage must write what `coverage xml` writes, file by file and byte by byte."""
+"""fcoverage must write what `coverage xml` and `coverage json` write, byte by byte."""
 
 import json
 import os
@@ -52,6 +52,10 @@ CORPORA = {"edge_cases": edge_cases, "coverage_py": coverage_sources}
 
 def normalize(xml: str) -> str:
     return re.sub(r' timestamp="\d+"', "", xml)
+
+
+def normalize_json(report: str) -> str:
+    return re.sub(r'"timestamp": "[^"]*"', '"timestamp": ""', report)
 
 
 def load(path: Path) -> dict[str, dict]:
@@ -129,3 +133,27 @@ def test_matches_coverage_py(corpus: str, fcoverage: str, tmp_path: Path) -> Non
     assert normalize((data / "actual.xml").read_text()) == normalize(
         (data / "expected.xml").read_text()
     )
+
+    for flags in ([], ["--pretty-print"]):
+        reports = {}
+        for name, tool in (
+            ("expected", [*py, "-m", "coverage"]),
+            ("actual", [fcoverage]),
+        ):
+            out = data / f"{name}.json"
+            subprocess.run(
+                [
+                    *tool,
+                    "json",
+                    "-q",
+                    rc,
+                    f"--data-file={dotcov}",
+                    "-o",
+                    str(out),
+                    *flags,
+                ],
+                check=True,
+                cwd=tmp_path,
+            )
+            reports[name] = normalize_json(out.read_text())
+        assert reports["actual"] == reports["expected"], flags

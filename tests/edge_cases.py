@@ -934,6 +934,53 @@ class __annotate__:
     def m(self):
         return 2
 """,
+    # The JSON report's regions: same-named functions get `@line`, nested
+    # definitions leave their parents, and a line separator counts as a line.
+    "json_regions": """\
+def f(): return 1
+def f(x):
+    if x:
+        return 2
+    return 3
+if x:
+    def g():
+        pass
+else:
+    def g():
+        return 4
+class Empty:
+    pass
+class Outer:
+    @staticmethod
+    @property
+    def m(
+        a,
+    ):
+        def inner():
+            class Deep:
+                def d(self):
+                    return 5
+            return Deep
+        return inner
+    class Nested:
+        def n(self):  # pragma: no cover
+            return 6
+        async def an(self):
+            for i in x:
+                try:
+                    pass
+                except ValueError:
+                    def h(): pass
+                finally:
+                    pass
+def caf\u00e9():
+    match x:
+        case 1:
+            def in_case(): return 7
+    with x:
+        return x
+# \u2028 a line separator
+""",
     "raise_at_module": "import x\nif x:\n    raise E\nclass K:\n    if x:\n        raise E\n    y = 1\n",
     "returns_in_loops": """\
 def f(xs):

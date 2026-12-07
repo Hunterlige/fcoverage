@@ -1,4 +1,4 @@
-//! coverage.py configuration, as far as `coverage xml` reads it.
+//! coverage.py configuration, as far as `coverage xml` and `coverage json` read it.
 //!
 //! Every option coverage.py knows is listed in `OPTIONS`. One that would change
 //! the XML report and that fcoverage doesn't implement is an error, not a
@@ -25,6 +25,9 @@ pub struct Config {
     pub precision: usize,
     pub xml_output: String,
     pub xml_package_depth: usize,
+    pub json_output: String,
+    pub json_pretty_print: bool,
+    pub json_show_contexts: bool,
 }
 
 impl Default for Config {
@@ -50,6 +53,9 @@ impl Default for Config {
             precision: 0,
             xml_output: "coverage.xml".to_string(),
             xml_package_depth: 99,
+            json_output: "coverage.json".to_string(),
+            json_pretty_print: false,
+            json_show_contexts: false,
         }
     }
 }
@@ -65,9 +71,9 @@ enum Kind {
 enum Effect {
     /// Read into `Config`.
     Used,
-    /// Has no bearing on `coverage xml`.
+    /// Has no bearing on `coverage xml` or `coverage json`.
     Unrelated,
-    /// Changes the XML report in a way fcoverage doesn't implement; allowed
+    /// Changes the reports in a way fcoverage doesn't implement; allowed
     /// only at the value that leaves the report alone.
     Unsupported,
 }
@@ -125,9 +131,9 @@ const OPTIONS: &[(&str, &str, Kind, Effect)] = &[
     ("html", "show_contexts", Boolean, Unrelated),
     ("xml", "output", Text, Used),
     ("xml", "package_depth", Integer, Used),
-    ("json", "output", Text, Unrelated),
-    ("json", "pretty_print", Boolean, Unrelated),
-    ("json", "show_contexts", Boolean, Unrelated),
+    ("json", "output", Text, Used),
+    ("json", "pretty_print", Boolean, Used),
+    ("json", "show_contexts", Boolean, Used),
     ("lcov", "output", Text, Unrelated),
     ("lcov", "line_checksums", Boolean, Unrelated),
 ];
@@ -257,7 +263,7 @@ fn read_toml(
                 };
                 if !is_default {
                     return Err(format!(
-                        "[{real_section}] {option} in {name} changes the XML report and \
+                        "[{real_section}] {option} in {name} changes the report and \
                          fcoverage doesn't implement it"
                     ));
                 }
@@ -377,6 +383,9 @@ fn apply(
         ("xml", "package_depth", Setting::Integer(value)) => {
             config.xml_package_depth = non_negative(value)?;
         }
+        ("json", "output", Setting::Text(value)) => config.json_output = expand_user(&value),
+        ("json", "pretty_print", Setting::Boolean(value)) => config.json_pretty_print = value,
+        ("json", "show_contexts", Setting::Boolean(value)) => config.json_show_contexts = value,
         _ => unreachable!("every Used option has an arm with its declared kind"),
     }
     Ok(())

@@ -5,7 +5,7 @@ build-backend = "maturin"
 [project]
 name = "fcoverage"
 version = "0.1.0"
-description = "Fast drop-in replacement for `coverage xml`"
+description = "Fast drop-in replacement for `coverage xml` and `coverage json`"
 readme = "README.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "NOTICE"]
