@@ -27,7 +27,7 @@ THEMES = {
         "grid": "#303030",
     },
 }
-LABELS = {"fcoverage-1-thread": "fcoverage, 1 thread"}
+LABELS: dict[str, str] = {}
 FONT = "-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif"
 LABEL_W, BAR_H, GAP, WIDTH, AXIS_H, RIGHT_PAD = 130, 22, 12, 640, 26, 60
 

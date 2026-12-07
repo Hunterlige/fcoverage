@@ -16,17 +16,17 @@ uv run python bench/gen_coverage.py --source $SP/django --out bench/data/django
 bench/bench.sh bench/data/django
 ```
 
-`bench.sh` times `coverage xml` (including `uv run` startup), `fcoverage xml`, and
-`fcoverage xml` on one thread, then checks that the two reports are identical. Both
+`bench.sh` times `coverage xml` (including `uv run` startup) and `fcoverage xml`, then
+checks that the two reports are identical. Both
 tools read `bench/coverage.toml`, whose `partial_branches` uses lookahead the way many
 projects' configs do.
 
 Results on an Apple M4 Max (14 cores), 5 hyperfine runs each:
 
-| corpus | files | `coverage xml` | `fcoverage xml` | 1 thread |
-|--------|------:|---------------:|----------------:|---------:|
-| Django 5.2.8 | 883 | 3.49 s | 0.052 s (67×) | 0.245 s |
-| SymPy 1.14.0 | 1,531 | 19.1 s | 0.20 s (95×) | 1.12 s |
+| corpus | files | `coverage xml` | `fcoverage xml` |
+|--------|------:|---------------:|----------------:|
+| Django 5.2.8 | 883 | 3.49 s | 0.052 s (67×) |
+| SymPy 1.14.0 | 1,531 | 18.8 s | 0.20 s (96×) |
 
 The chart in the top-level README is drawn from hyperfine's results by `plot.py`, which
 writes `assets/benchmark-light.svg` and `assets/benchmark-dark.svg`:
@@ -40,5 +40,5 @@ per-file analysis as well as the XML. Use it on any new corpus before trusting a
 benchmark on it.
 
 Most of fcoverage's CPU time goes to the regex scans. The lookahead patterns need the
-backtracking engine. On a CI runner with 2 to 4 cores, expect a time between the
-multi-thread and one-thread figures.
+backtracking engine. fcoverage runs files in parallel, so a CI runner with fewer
+cores will see a smaller speedup.

@@ -1,3 +1,7 @@
+[![PyPI](https://img.shields.io/pypi/v/fcoverage)](https://pypi.org/project/fcoverage/)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Python versions](https://img.shields.io/pypi/pyversions/fcoverage)](https://pypi.org/project/fcoverage/)
+
 # fcoverage
 
 A fast, drop-in replacement for `coverage xml`, written in Rust. It reads the same
@@ -19,10 +23,8 @@ and writes the same `coverage.xml`, byte for byte apart from the timestamp.
 ## Install
 
 ```bash
-uv tool install git+https://github.com/Hunterlige/fcoverage
+pip install fcoverage
 ```
-
-This builds from source and needs a Rust toolchain.
 
 ## Usage
 
