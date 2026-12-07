@@ -21,7 +21,7 @@ bench/bench.sh bench/data/django
 tools read `bench/coverage.toml`, whose `partial_branches` uses lookahead the way many
 projects' configs do.
 
-Results on an Apple M4 Max (14 cores), hyperfine median of 5 runs:
+Results on an Apple M4 Max (14 cores), 5 hyperfine runs each:
 
 | corpus | files | `coverage xml` | `fcoverage xml` | 1 thread |
 |--------|------:|---------------:|----------------:|---------:|
