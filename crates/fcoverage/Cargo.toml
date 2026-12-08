@@ -19,6 +19,8 @@ ruff_python_parser = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6"
 ruff_text_size = { git = "https://github.com/astral-sh/ruff", tag = "0.17.6" }
 toml = "0.8"
 chrono = { version = "0.4.45", default-features = false, features = ["clock"] }
+sha3 = "0.10"
+serde_json = { version = "1", features = ["preserve_order"] }
 
 [profile.release]
 lto = true

@@ -1,0 +1,13 @@
+Usage: fcoverage erase [options]
+
+Erase previously collected coverage data.
+
+Options:
+  --data-file=DATAFILE  Base name of the data files to operate on. Defaults to
+                        '.coverage'. [env: COVERAGE_FILE]
+  --debug=OPTS          Debug options, separated by commas. [env:
+                        COVERAGE_DEBUG]
+  -h, --help            Get help on this command.
+  --rcfile=RCFILE       Specify configuration file. By default '.coveragerc',
+                        'setup.cfg', 'tox.ini', and 'pyproject.toml' are
+                        tried. [env: COVERAGE_RCFILE]

@@ -1,4 +1,4 @@
-//! Functions and classes as regions of a file: coverage.py's `regions.py`.
+// Functions and classes as regions of a file: coverage.py's `regions.py`.
 
 use std::collections::BTreeSet;
 use std::ops::RangeInclusive;
@@ -17,12 +17,12 @@ pub enum RegionKind {
 
 pub struct CodeRegion {
     pub kind: RegionKind,
-    /// Dotted through the enclosing functions and classes.
+    // Dotted through the enclosing functions and classes.
     pub name: String,
-    /// The line of the `def` or `class` keyword.
+    // The line of the `def` or `class` keyword.
     pub start: i32,
-    /// A function's body lines, less nested functions'; a class's method
-    /// lines, less nested classes'. Blank and comment lines included.
+    // A function's body lines, less nested functions'; a class's method
+    // lines, less nested classes'. Blank and comment lines included.
     pub lines: BTreeSet<i32>,
 }
 
@@ -39,7 +39,7 @@ pub fn code_regions(body: &[Stmt], source: &Source) -> Vec<CodeRegion> {
 struct RegionFinder<'a> {
     source: &'a Source,
     regions: Vec<CodeRegion>,
-    /// The enclosing regions, innermost last: index and unqualified name.
+    // The enclosing regions, innermost last: index and unqualified name.
     context: Vec<(usize, &'a str)>,
 }
 
@@ -50,7 +50,7 @@ impl<'a> RegionFinder<'a> {
         }
     }
 
-    /// Visits what coverage.py's `STATEMENT_FIELDS` reach.
+    // Visits what coverage.py's `STATEMENT_FIELDS` reach.
     fn stmt(&mut self, stmt: &'a Stmt) {
         match stmt {
             Stmt::FunctionDef(def) => self.function(stmt, def.name.as_str(), &def.body),
@@ -72,11 +72,11 @@ impl<'a> RegionFinder<'a> {
             Stmt::With(node) => self.body(&node.body),
             Stmt::Try(node) => {
                 self.body(&node.body);
+                self.body(&node.orelse);
+                self.body(&node.finalbody);
                 for ExceptHandler::ExceptHandler(handler) in &node.handlers {
                     self.body(&handler.body);
                 }
-                self.body(&node.orelse);
-                self.body(&node.finalbody);
             }
             Stmt::Match(node) => {
                 for case in &node.cases {
@@ -87,7 +87,7 @@ impl<'a> RegionFinder<'a> {
         }
     }
 
-    /// CPython's `lineno`, which for a decorated definition is past the decorators.
+    // CPython's `lineno`, which for a decorated definition is past the decorators.
     fn first_line(&self, stmt: &Stmt) -> i32 {
         definition_line(self.source, stmt)
     }
@@ -139,7 +139,7 @@ impl<'a> RegionFinder<'a> {
         }
     }
 
-    /// Adds a region and enters it.
+    // Adds a region and enters it.
     fn push(
         &mut self,
         kind: RegionKind,

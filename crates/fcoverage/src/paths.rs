@@ -1,11 +1,11 @@
-//! File-name handling from coverage.py's `files.py` and `misc.py`.
+// File-name handling from coverage.py's `files.py` and `misc.py`.
 
 use std::path::{Component, Path, PathBuf};
 use std::sync::LazyLock;
 
 use regex::Regex;
 
-/// coverage.py's `join_regex`.
+// coverage.py's `join_regex`.
 fn join_regex(patterns: &[String]) -> String {
     match patterns {
         [only] => only.clone(),
@@ -17,8 +17,8 @@ fn join_regex(patterns: &[String]) -> String {
     }
 }
 
-/// coverage.py's `abs_file`: absolute, symlinks resolved as far as the path
-/// exists, `.` and `..` folded.
+// coverage.py's `abs_file`: absolute, symlinks resolved as far as the path
+// exists, `.` and `..` folded.
 pub fn abs_file(path: &str, cwd: &Path) -> String {
     let absolute = cwd.join(path);
     if let Ok(real) = absolute.canonicalize() {
@@ -47,7 +47,7 @@ pub fn abs_file(path: &str, cwd: &Path) -> String {
     resolved.to_string_lossy().into_owned()
 }
 
-/// coverage.py's `source_for_file`.
+// coverage.py's `source_for_file`.
 pub fn source_for_file(filename: &str) -> &str {
     if filename.ends_with(".pyc") || filename.ends_with(".pyo") {
         &filename[..filename.len() - 1]
@@ -56,7 +56,7 @@ pub fn source_for_file(filename: &str) -> &str {
     }
 }
 
-/// coverage.py's `PythonFileReporter.should_be_python`.
+// coverage.py's `PythonFileReporter.should_be_python`.
 pub fn should_be_python(filename: &str) -> bool {
     match Path::new(filename).extension() {
         None => true,
@@ -64,7 +64,7 @@ pub fn should_be_python(filename: &str) -> bool {
     }
 }
 
-/// coverage.py's `GlobMatcher` over `prep_patterns(patterns)`.
+// coverage.py's `GlobMatcher` over `prep_patterns(patterns)`.
 pub struct GlobMatcher {
     regex: Regex,
 }
@@ -96,7 +96,7 @@ enum Rewrite {
     Escaped,
 }
 
-/// coverage.py's `G2RX_TOKENS`: the first token that matches at a position wins.
+// coverage.py's `G2RX_TOKENS`: the first token that matches at a position wins.
 static GLOB_TOKENS: LazyLock<Vec<(Regex, Rewrite)>> = LazyLock::new(|| {
     const ANY_DIRS: &str = r"(.*[/\\])?";
     [
@@ -120,7 +120,7 @@ static GLOB_TOKENS: LazyLock<Vec<(Regex, Rewrite)>> = LazyLock::new(|| {
     .collect()
 });
 
-/// coverage.py's `_glob_to_regex`.
+// coverage.py's `_glob_to_regex`.
 fn glob_to_regex(pattern: &str) -> Result<String, String> {
     let pattern = pattern.replace('\\', "/");
     let pattern = if pattern.contains('/') {
@@ -151,7 +151,137 @@ fn glob_to_regex(pattern: &str) -> Result<String, String> {
     Ok(out)
 }
 
-/// coverage.py's `_human_key`: digit runs compare as numbers.
+// coverage.py's `relative_filename`, relative to `cwd`.
+pub fn relative_filename<'a>(filename: &'a str, cwd: &Path) -> &'a str {
+    let dir = cwd.to_string_lossy();
+    let dir = if dir.ends_with('/') {
+        dir.into_owned()
+    } else {
+        format!("{dir}/")
+    };
+    filename.strip_prefix(dir.as_str()).unwrap_or(filename)
+}
+
+fn sep(text: &str) -> char {
+    text.chars()
+        .find(|c| *c == '/' || *c == '\\')
+        .unwrap_or('/')
+}
+
+fn isabs_anywhere(filename: &str) -> bool {
+    let bytes = filename.as_bytes();
+    filename.starts_with('/')
+        || filename.starts_with('\\')
+        || (bytes.len() >= 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && (bytes[2] == b'\\' || bytes[2] == b'/'))
+}
+
+// coverage.py's `PathAliases`.
+pub struct PathAliases {
+    aliases: Vec<(String, Regex, String)>,
+    relative: bool,
+    cwd: PathBuf,
+}
+
+impl PathAliases {
+    pub fn new(
+        paths: &[(String, Vec<String>)],
+        relative: bool,
+        cwd: &Path,
+    ) -> Result<PathAliases, String> {
+        let mut aliases = PathAliases {
+            aliases: Vec::new(),
+            relative,
+            cwd: cwd.to_path_buf(),
+        };
+        for (_, paths) in paths {
+            let Some((result, patterns)) = paths.split_first() else {
+                continue;
+            };
+            for pattern in patterns {
+                aliases.add(pattern, result)?;
+            }
+        }
+        Ok(aliases)
+    }
+
+    fn add(&mut self, pattern: &str, result: &str) -> Result<(), String> {
+        let original = pattern.to_string();
+        let pattern_sep = sep(pattern);
+        let mut pattern = if pattern.chars().count() > 1 {
+            pattern.trim_end_matches(['/', '\\']).to_string()
+        } else {
+            pattern.to_string()
+        };
+        if pattern.ends_with('*') {
+            return Err("Pattern must not end with wildcards.".to_string());
+        }
+        if !self.relative
+            && !pattern.starts_with('*')
+            && !isabs_anywhere(&format!("{pattern}{pattern_sep}"))
+        {
+            pattern = abs_file(&pattern, &self.cwd);
+        }
+        if !pattern.ends_with(pattern_sep) {
+            pattern.push(pattern_sep);
+        }
+        let regex = Regex::new(&format!("(?i)^(?:{})", glob_to_regex(&pattern)?))
+            .map_err(|err| format!("{err}"))?;
+        if result.contains('*') || result.contains('?') {
+            return Err(format!(
+                "Result path must not contain wildcards: {}",
+                crate::config::py_repr(result)
+            ));
+        }
+        let result = format!("{}{}", result.trim_end_matches(['/', '\\']), sep(result));
+        self.aliases.push((original, regex, result));
+        Ok(())
+    }
+
+    pub fn map(&mut self, path: &str) -> String {
+        for (_, regex, result) in &self.aliases {
+            let Some(found) = regex.find(path) else {
+                continue;
+            };
+            let mut new = path.replacen(found.as_str(), result, 1);
+            new = new.replace(sep(path), &sep(result).to_string());
+            if !self.relative {
+                new = abs_file(&new, &self.cwd);
+            }
+            let dot_start =
+                (result.starts_with("./") || result.starts_with(".\\")) && result.len() > 2;
+            if (new.starts_with("./") || new.starts_with(".\\")) && !dot_start {
+                new = new[2..].to_string();
+            }
+            if !self.cwd.join(&new).exists() {
+                continue;
+            }
+            return new;
+        }
+        let mut path = path.to_string();
+        if self.relative {
+            path = relative_filename(&path, &self.cwd).to_string();
+        }
+        if self.relative && !isabs_anywhere(&path) {
+            let parts: Vec<&str> = path.split(['/', '\\']).collect();
+            if parts.len() > 1 {
+                let dir1 = parts[0];
+                let pattern = format!("*/{dir1}");
+                if !self.aliases.iter().any(|(p, ..)| *p == pattern) {
+                    let regex =
+                        Regex::new(&format!(r"^(.*[\\/])?{}[\\/]", regex::escape(dir1))).unwrap();
+                    self.aliases.push((pattern, regex, format!("{dir1}/")));
+                    return self.map(&path);
+                }
+            }
+        }
+        path
+    }
+}
+
+// coverage.py's `_human_key`: digit runs compare as numbers.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 pub struct HumanKey {
     chunks: Vec<Chunk>,
@@ -161,7 +291,7 @@ pub struct HumanKey {
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 enum Chunk {
     Text(String),
-    /// Leading zeros dropped, so length then digits orders by value.
+    // Leading zeros dropped, so length then digits orders by value.
     Number(usize, String),
 }
 

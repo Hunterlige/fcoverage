@@ -1,286 +1,101 @@
-//! The JSON of coverage.py's `jsonreport.py`, written byte for byte as
-//! `json.dump` writes it.
+// The JSON of coverage.py's `jsonreport.py`, written byte for byte as
+// `json.dump` writes it.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt::Write;
 
 use crate::analysis::FileAnalysis;
 use crate::arcs::Arc;
+use crate::data::COVERAGE_VERSION;
 use crate::regions::RegionKind;
 use crate::report::Results;
-use crate::xml::COVERAGE_VERSION;
+use crate::results::{Analysis, Numbers, display_covered, percent};
 
 const FORMAT_VERSION: i64 = 3;
 
-/// coverage.py's `Numbers`, less `n_files`, which the JSON never shows.
-#[derive(Default, Clone, Copy)]
-struct Numbers {
-    statements: usize,
-    excluded: usize,
-    missing: usize,
-    branches: usize,
-    partial_branches: usize,
-    missing_branches: usize,
-}
-
-impl Numbers {
-    fn add(&mut self, other: Numbers) {
-        self.statements += other.statements;
-        self.excluded += other.excluded;
-        self.missing += other.missing;
-        self.branches += other.branches;
-        self.partial_branches += other.partial_branches;
-        self.missing_branches += other.missing_branches;
-    }
-
-    fn executed(&self) -> usize {
-        self.statements - self.missing
-    }
-
-    fn executed_branches(&self) -> usize {
-        self.branches - self.missing_branches
-    }
-
-    fn pc_covered(&self) -> f64 {
-        percent(
-            self.executed() + self.executed_branches(),
-            self.statements + self.branches,
-        )
-    }
-
-    fn summary(&self, has_arcs: bool, precision: usize) -> Value {
-        let mut summary = Object::default();
-        let pc_statements = percent(self.executed(), self.statements);
-        summary.insert("covered_lines", Value::count(self.executed()));
-        summary.insert("num_statements", Value::count(self.statements));
-        summary.insert("percent_covered", Value::Float(self.pc_covered()));
+fn summary(numbers: &Numbers, has_arcs: bool, precision: usize) -> Value {
+    let mut summary = Object::default();
+    let pc_statements = percent(numbers.executed(), numbers.statements);
+    summary.insert("covered_lines", Value::count(numbers.executed()));
+    summary.insert("num_statements", Value::count(numbers.statements));
+    summary.insert("percent_covered", Value::Float(numbers.pc_covered()));
+    summary.insert(
+        "percent_covered_display",
+        Value::Str(display_covered(numbers.pc_covered(), precision)),
+    );
+    summary.insert("missing_lines", Value::count(numbers.missing));
+    summary.insert("excluded_lines", Value::count(numbers.excluded));
+    summary.insert("percent_statements_covered", Value::Float(pc_statements));
+    summary.insert(
+        "percent_statements_covered_display",
+        Value::Str(display_covered(pc_statements, precision)),
+    );
+    if has_arcs {
+        let pc_branches = percent(numbers.executed_branches(), numbers.branches);
+        summary.insert("num_branches", Value::count(numbers.branches));
         summary.insert(
-            "percent_covered_display",
-            Value::Str(display_covered(self.pc_covered(), precision)),
+            "num_partial_branches",
+            Value::count(numbers.partial_branches),
         );
-        summary.insert("missing_lines", Value::count(self.missing));
-        summary.insert("excluded_lines", Value::count(self.excluded));
-        summary.insert("percent_statements_covered", Value::Float(pc_statements));
         summary.insert(
-            "percent_statements_covered_display",
-            Value::Str(display_covered(pc_statements, precision)),
+            "covered_branches",
+            Value::count(numbers.executed_branches()),
         );
-        if has_arcs {
-            let pc_branches = percent(self.executed_branches(), self.branches);
-            summary.insert("num_branches", Value::count(self.branches));
-            summary.insert("num_partial_branches", Value::count(self.partial_branches));
-            summary.insert("covered_branches", Value::count(self.executed_branches()));
-            summary.insert("missing_branches", Value::count(self.missing_branches));
-            summary.insert("percent_branches_covered", Value::Float(pc_branches));
-            summary.insert(
-                "percent_branches_covered_display",
-                Value::Str(display_covered(pc_branches, precision)),
-            );
-        }
-        Value::Object(summary)
+        summary.insert("missing_branches", Value::count(numbers.missing_branches));
+        summary.insert("percent_branches_covered", Value::Float(pc_branches));
+        summary.insert(
+            "percent_branches_covered_display",
+            Value::Str(display_covered(pc_branches, precision)),
+        );
     }
+    Value::Object(summary)
 }
 
-fn percent(numerator: usize, denominator: usize) -> f64 {
-    if denominator > 0 {
-        100.0 * numerator as f64 / denominator as f64
-    } else {
-        100.0
+type Contexts = BTreeMap<i32, BTreeSet<String>>;
+
+// The fields a file and each of its regions share, and the numbers.
+fn report(
+    analysis: &Analysis,
+    precision: usize,
+    start_line: Option<i32>,
+    contexts: Option<(&Contexts, Option<&BTreeSet<i32>>)>,
+) -> (Object, Numbers) {
+    let missing = analysis.missing();
+    let missing_arcs = analysis.missing_branch_arcs();
+    let numbers = analysis.numbers(&missing, &missing_arcs);
+    let has_arcs = analysis.arcs.is_some();
+    let mut out = Object::default();
+    out.insert("executed_lines", Value::lines(&analysis.executed));
+    out.insert("summary", summary(&numbers, has_arcs, precision));
+    out.insert("missing_lines", Value::lines(&missing));
+    out.insert("excluded_lines", Value::lines(&analysis.excluded));
+    if let Some(start_line) = start_line {
+        out.insert("start_line", Value::Int(start_line.into()));
     }
-}
-
-/// coverage.py's `display_covered`: never "0" or "100" unless exactly so.
-fn display_covered(pc: f64, precision: usize) -> String {
-    let near0 = 1.0 / 10f64.powi(precision as i32);
-    let pc = if 0.0 < pc && pc < near0 {
-        near0
-    } else if 100.0 - near0 < pc && pc < 100.0 {
-        100.0 - near0
-    } else {
-        pc
-    };
-    format!("{pc:.precision$}")
-}
-
-/// coverage.py's `Analysis`, for a whole file or narrowed to a region.
-struct Analysis {
-    statements: BTreeSet<i32>,
-    excluded: BTreeSet<i32>,
-    executed: BTreeSet<i32>,
-    /// `None` when the data holds lines only.
-    arcs: Option<Arcs>,
-}
-
-#[derive(Default)]
-struct Arcs {
-    possible: BTreeSet<Arc>,
-    executed: BTreeSet<Arc>,
-    exit_counts: BTreeMap<i32, u32>,
-    no_branch: BTreeSet<i32>,
-}
-
-impl Arcs {
-    fn is_branch(&self, line: i32) -> bool {
-        self.exit_counts.get(&line).is_some_and(|count| *count > 1)
-    }
-}
-
-impl Analysis {
-    fn of_file(analysis: &FileAnalysis, results: &Results) -> Analysis {
-        let arcs = match (&analysis.arcs, &results.branches) {
-            (Some(arcs), Some(branches)) => Some(Arcs {
-                possible: arcs.possible.clone(),
-                executed: branches.executed_arcs.clone(),
-                exit_counts: arcs.exit_counts.clone(),
-                no_branch: analysis.no_branch.clone(),
-            }),
-            _ => None,
-        };
-        Analysis {
-            statements: analysis.statements.clone(),
-            excluded: analysis.excluded.clone(),
-            executed: analysis
-                .statements
-                .difference(&results.missing)
-                .copied()
-                .collect(),
-            arcs,
-        }
-    }
-
-    fn missing(&self) -> BTreeSet<i32> {
-        self.statements
-            .difference(&self.executed)
-            .copied()
-            .collect()
-    }
-
-    /// `missing_branch_arcs`, flattened the way `_convert_branch_arcs` does.
-    fn missing_branch_arcs(&self) -> Vec<Arc> {
-        let Some(arcs) = &self.arcs else {
-            return Vec::new();
-        };
-        arcs.possible
-            .iter()
-            .filter(|arc @ (from, to)| {
-                !arcs.executed.contains(arc)
-                    && !arcs.no_branch.contains(from)
-                    && !self.excluded.contains(to)
-                    && arcs.is_branch(*from)
-            })
-            .copied()
-            .collect()
-    }
-
-    /// `executed_branch_arcs`, flattened.
-    fn executed_branch_arcs(&self) -> Vec<Arc> {
-        let Some(arcs) = &self.arcs else {
-            return Vec::new();
-        };
-        arcs.executed
-            .iter()
-            .filter(|arc| arcs.possible.contains(arc) && arcs.is_branch(arc.0))
-            .copied()
-            .collect()
-    }
-
-    fn numbers(&self, missing: &BTreeSet<i32>, missing_arcs: &[Arc]) -> Numbers {
-        let branches = self.arcs.as_ref().map_or(0, |arcs| {
-            arcs.exit_counts
-                .values()
-                .filter(|count| **count > 1)
-                .map(|count| *count as usize)
-                .sum()
-        });
-        Numbers {
-            statements: self.statements.len(),
-            excluded: self.excluded.len(),
-            missing: missing.len(),
-            branches,
-            partial_branches: missing_arcs
-                .iter()
-                .filter(|(from, _)| !missing.contains(from))
-                .count(),
-            missing_branches: missing_arcs.len(),
-        }
-    }
-
-    /// `AnalysisNarrower`: one analysis per set of lines. The sets don't
-    /// overlap, so each arc goes to the regions of its two ends.
-    fn narrow(&self, regions: &[&BTreeSet<i32>]) -> Vec<Analysis> {
-        let mut buckets: Vec<Arcs> = regions.iter().map(|_| Arcs::default()).collect();
-        if let Some(arcs) = &self.arcs {
-            let mut region_of: HashMap<i32, usize> = HashMap::new();
-            for (index, lines) in regions.iter().enumerate() {
-                for line in lines.iter() {
-                    region_of.insert(*line, index);
-                }
-            }
-            let ends = |arc: &Arc| [arc.0, arc.1].map(|line| region_of.get(&line).copied());
-            for arc in &arcs.possible {
-                for index in ends(arc).into_iter().flatten() {
-                    buckets[index].possible.insert(*arc);
-                }
-            }
-            for arc in &arcs.executed {
-                for index in ends(arc).into_iter().flatten() {
-                    buckets[index].executed.insert(*arc);
-                }
-            }
-            for (line, count) in &arcs.exit_counts {
-                if let Some(index) = region_of.get(line) {
-                    buckets[*index].exit_counts.insert(*line, *count);
-                }
+    if let Some((contexts, lines)) = contexts {
+        let mut by_line = Object::default();
+        for (line, names) in contexts {
+            if lines.is_none_or(|lines| lines.contains(line)) {
+                by_line.insert(
+                    line.to_string(),
+                    Value::List(names.iter().map(|n| Value::Str(n.clone())).collect()),
+                );
             }
         }
-        let within = |set: &BTreeSet<i32>, lines: &BTreeSet<i32>| -> BTreeSet<i32> {
-            if set.len() < lines.len() {
-                set.intersection(lines).copied().collect()
-            } else {
-                lines.intersection(set).copied().collect()
-            }
-        };
-        regions
-            .iter()
-            .zip(buckets)
-            .map(|(lines, mut bucket)| Analysis {
-                statements: within(&self.statements, lines),
-                excluded: within(&self.excluded, lines),
-                executed: within(&self.executed, lines),
-                arcs: self.arcs.as_ref().map(|arcs| {
-                    bucket.no_branch = within(&arcs.no_branch, lines);
-                    bucket
-                }),
-            })
-            .collect()
+        out.insert("contexts", Value::Object(by_line));
     }
-
-    /// The fields a file and each of its regions share, and the numbers.
-    fn report(&self, precision: usize, start_line: Option<i32>) -> (Object, Numbers) {
-        let missing = self.missing();
-        let missing_arcs = self.missing_branch_arcs();
-        let numbers = self.numbers(&missing, &missing_arcs);
-        let has_arcs = self.arcs.is_some();
-        let mut out = Object::default();
-        out.insert("executed_lines", Value::lines(&self.executed));
-        out.insert("summary", numbers.summary(has_arcs, precision));
-        out.insert("missing_lines", Value::lines(&missing));
-        out.insert("excluded_lines", Value::lines(&self.excluded));
-        if let Some(start_line) = start_line {
-            out.insert("start_line", Value::Int(start_line.into()));
-        }
-        if has_arcs {
-            out.insert(
-                "executed_branches",
-                Value::arcs(&self.executed_branch_arcs()),
-            );
-            out.insert("missing_branches", Value::arcs(&missing_arcs));
-        }
-        (out, numbers)
+    if has_arcs {
+        out.insert(
+            "executed_branches",
+            Value::arcs(&analysis.executed_branch_arcs()),
+        );
+        out.insert("missing_branches", Value::arcs(&missing_arcs));
     }
+    (out, numbers)
 }
 
 pub struct Report {
+    show_contexts: bool,
     has_arcs: bool,
     precision: usize,
     files: Object,
@@ -288,8 +103,9 @@ pub struct Report {
 }
 
 impl Report {
-    pub fn new(has_arcs: bool, precision: usize) -> Report {
+    pub fn new(has_arcs: bool, precision: usize, show_contexts: bool) -> Report {
         Report {
+            show_contexts,
             has_arcs,
             precision,
             files: Object::default(),
@@ -297,11 +113,19 @@ impl Report {
         }
     }
 
-    /// Adds a file under `key`, its path relative to the current directory. A
-    /// later file with the same key replaces the entry but both count in the totals.
-    pub fn add_file(&mut self, key: &str, analysis: &FileAnalysis, results: &Results) {
+    // Adds a file under `key`, its path relative to the current directory. A
+    // later file with the same key replaces the entry but both count in the totals.
+    pub fn add_file(
+        &mut self,
+        key: &str,
+        analysis: &FileAnalysis,
+        results: &Results,
+        contexts: Option<&Contexts>,
+    ) {
+        let empty = Contexts::new();
+        let contexts = self.show_contexts.then(|| contexts.unwrap_or(&empty));
         let whole = Analysis::of_file(analysis, results);
-        let (mut file, numbers) = whole.report(self.precision, None);
+        let (mut file, numbers) = report(&whole, self.precision, None, contexts.map(|c| (c, None)));
         self.total.add(numbers);
 
         let regions = analysis
@@ -340,30 +164,43 @@ impl Report {
                 {
                     let _ = write!(name, "@{}", region.start);
                 }
-                let (value, _) = narrowed.report(self.precision, Some(region.start));
+                let (value, _) = report(
+                    narrowed,
+                    self.precision,
+                    Some(region.start),
+                    contexts.map(|c| (c, Some(&region.lines))),
+                );
                 data.insert(name, Value::Object(value));
             }
             let start = outside.first().copied().unwrap_or(1);
-            let (value, _) = outside_analysis.report(self.precision, Some(start));
+            let (value, _) = report(
+                &outside_analysis,
+                self.precision,
+                Some(start),
+                contexts.map(|c| (c, Some(&outside))),
+            );
             data.insert("", Value::Object(value));
             file.insert(plural, Value::Object(data));
         }
         self.files.insert(key, Value::Object(file));
     }
 
-    /// Renders the document; returns it with the total percentage covered.
+    // Renders the document; returns it with the total percentage covered.
     pub fn render(self, pretty: bool, timestamp: &str) -> (String, f64) {
         let mut meta = Object::default();
         meta.insert("format", Value::Int(FORMAT_VERSION));
         meta.insert("version", Value::Str(COVERAGE_VERSION.to_string()));
         meta.insert("timestamp", Value::Str(timestamp.to_string()));
         meta.insert("branch_coverage", Value::Bool(self.has_arcs));
-        meta.insert("show_contexts", Value::Bool(false));
+        meta.insert("show_contexts", Value::Bool(self.show_contexts));
 
         let mut document = Object::default();
         document.insert("meta", Value::Object(meta));
         document.insert("files", Value::Object(self.files));
-        document.insert("totals", self.total.summary(self.has_arcs, self.precision));
+        document.insert(
+            "totals",
+            summary(&self.total, self.has_arcs, self.precision),
+        );
 
         let mut out = String::new();
         Value::Object(document).write(pretty.then_some(4), 0, &mut out);
@@ -376,7 +213,7 @@ impl Report {
     }
 }
 
-/// A JSON value whose objects keep insertion order, as Python dicts do.
+// A JSON value whose objects keep insertion order, as Python dicts do.
 enum Value {
     Int(i64),
     Float(f64),
@@ -393,7 +230,7 @@ struct Object {
 }
 
 impl Object {
-    /// Assigning to an existing key keeps its place, as in a Python dict.
+    // Assigning to an existing key keeps its place, as in a Python dict.
     fn insert(&mut self, key: impl Into<String>, value: Value) {
         let key = key.into();
         match self.index.get(&key) {
@@ -434,7 +271,7 @@ impl Value {
         )
     }
 
-    /// `json.dump` with `indent=None` or `indent=4`.
+    // `json.dump` with `indent=None` or `indent=4`.
     fn write(&self, indent: Option<usize>, depth: usize, out: &mut String) {
         let newline = |out: &mut String, depth: usize| {
             if let Some(width) = indent {
@@ -482,8 +319,8 @@ impl Value {
     }
 }
 
-/// Python's `float.__repr__`, for the finite values a report holds.
-fn float_repr(f: f64, out: &mut String) {
+// Python's `float.__repr__`, for the finite values a report holds.
+pub fn float_repr(f: f64, out: &mut String) {
     if f != 0.0 && (f.abs() < 1e-4 || f.abs() >= 1e16) {
         let scientific = format!("{f:e}");
         let (mantissa, exponent) = scientific
@@ -501,8 +338,8 @@ fn float_repr(f: f64, out: &mut String) {
     }
 }
 
-/// A JSON string with `ensure_ascii=True`: only printable ASCII stays as is.
-fn string(s: &str, out: &mut String) {
+// A JSON string with `ensure_ascii=True`: only printable ASCII stays as is.
+pub fn string(s: &str, out: &mut String) {
     out.push('"');
     for c in s.chars() {
         match c {

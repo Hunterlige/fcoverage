@@ -1,20 +1,27 @@
-//! fcoverage: `coverage xml` and `coverage json`, faster.
+// fcoverage: coverage.py's command line, with the reports written in Rust.
 
 mod analysis;
 mod arcs;
+mod cli;
+mod combine;
 mod config;
 mod data;
 mod dump;
+mod html;
 mod json;
+mod lcov;
 mod paths;
 mod pyregex;
 mod regions;
 mod report;
+mod results;
 mod source;
 mod statements;
+mod summary;
 mod tokens;
 mod xml;
 
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::fs;
 use std::io::Write;
@@ -25,251 +32,368 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use rayon::prelude::*;
 
 use analysis::{AnalysisError, FileAnalysis, Regexes};
+use cli::{Command, Options, Parsed};
+use combine::Target;
 use config::Config;
-use paths::GlobMatcher;
+use data::CoverageData;
+use paths::{GlobMatcher, PathAliases};
 use pyregex::LineRegex;
-use report::{Measured, Results};
-
-const COMMANDS: &str = "\
-Usage: fcoverage <command> [options]
-
-Write the report `coverage xml` or `coverage json` writes, from the same data
-file and config.
-
-Commands:
-    help        Get help on using fcoverage.
-    json        Create a JSON report of coverage results.
-    xml         Create an XML report of coverage results.
-
-Use \"fcoverage help <command>\" for detailed help on any command.
-";
-
-const USAGE: &str = "\
-Usage: fcoverage xml [options]
-       fcoverage json [options]
-
-Write the report `coverage xml` or `coverage json` writes, from the same data
-file and config.
-
-Options:
-  --data-file=INFILE    Read coverage data from this file. Defaults to '.coverage'.
-                        [env: COVERAGE_FILE]
-  -o OUTFILE            Write the report to this file. Defaults to 'coverage.xml'
-                        or 'coverage.json'.
-  --rcfile=RCFILE       Read configuration from this TOML file. Defaults to
-                        'pyproject.toml'. [env: COVERAGE_RCFILE]
-  --fail-under=MIN      Exit with a status of 2 if the total coverage is less than MIN.
-  -i, --ignore-errors   Ignore errors while reading source files.
-  --include=PAT1,PAT2   Include only files whose paths match one of these patterns.
-  --omit=PAT1,PAT2      Omit files whose paths match one of these patterns.
-  --skip-empty          xml only: skip files with no code.
-  --pretty-print        json only: format the JSON for human readers.
-  -q, --quiet           Don't print messages about what is happening.
-  --dump-analysis=FILE  Debugging: write each file's analysis as JSON Lines.
-  -h, --help            Show this message.
-";
+use report::Results;
 
 const EXIT_ERROR: u8 = 1;
 const EXIT_FAIL_UNDER: u8 = 2;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Command {
-    Xml,
-    Json,
+// One file a report covers, analyzed.
+pub struct FileOutcome {
+    // The morf: the path as the data file recorded it, or as the command line named it.
+    pub measured_name: String,
+    // coverage.py's `FileReporter.filename`.
+    pub filename: String,
+    // `FileReporter.relative_filename()`.
+    pub relname: String,
+    pub outcome: Result<(FileAnalysis, Results), AnalysisError>,
+    // Each line's contexts, when the report shows them.
+    pub contexts: Option<BTreeMap<i32, BTreeSet<String>>>,
 }
 
-#[derive(Default)]
-struct Options {
-    command: Option<Command>,
-    data_file: Option<String>,
-    output: Option<String>,
-    rcfile: Option<String>,
-    fail_under: Option<f64>,
-    ignore_errors: bool,
-    include: Option<Vec<String>>,
-    omit: Option<Vec<String>>,
-    skip_empty: bool,
-    pretty_print: bool,
-    show_contexts: bool,
-    quiet: bool,
-    dump_analysis: Option<String>,
-    help: bool,
+pub struct Reported<'a> {
+    pub file: &'a FileOutcome,
+    pub analysis: &'a FileAnalysis,
+    pub results: &'a Results,
 }
 
-fn parse_args(args: &[String]) -> Result<Options, String> {
-    let mut options = Options::default();
-    let mut args = args.iter();
-    let command = match args.next().map(String::as_str) {
-        Some("xml") => Command::Xml,
-        Some("json") => Command::Json,
-        Some("help") => {
-            options.help = true;
-            options.command = match args.next().map(String::as_str) {
-                Some("xml") => Some(Command::Xml),
-                Some("json") => Some(Command::Json),
-                None => None,
-                Some(other) => return Err(format!("Unknown command: {other:?}\n\n{COMMANDS}")),
-            };
-            return Ok(options);
-        }
-        Some("-h" | "--help") | None => {
-            options.help = true;
-            return Ok(options);
-        }
-        Some(other) => return Err(format!("Unknown command: {other:?}\n\n{COMMANDS}")),
-    };
-    options.command = Some(command);
-    let list = |value: String| {
-        value
-            .split(',')
-            .map(|item| item.trim().to_string())
-            .collect()
-    };
-    while let Some(arg) = args.next() {
-        let (name, inline) = match arg.split_once('=') {
-            Some((name, value)) if name.starts_with("--") => (name, Some(value.to_string())),
-            _ => (arg.as_str(), None),
-        };
-        let mut value = || {
-            inline
-                .clone()
-                .or_else(|| args.next().cloned())
-                .ok_or_else(|| format!("{name} option requires 1 argument"))
-        };
-        match (command, name) {
-            (_, "--data-file") => options.data_file = Some(value()?),
-            (_, "-o") => options.output = Some(value()?),
-            (_, "--rcfile") => options.rcfile = Some(value()?),
-            (_, "--fail-under") => {
-                let text = value()?;
-                let min = text.parse().map_err(|_| {
-                    format!("option --fail-under: invalid floating-point value: {text:?}")
-                })?;
-                options.fail_under = Some(min);
-            }
-            (_, "--include") => options.include = Some(list(value()?)),
-            (_, "--omit") => options.omit = Some(list(value()?)),
-            (_, "-i" | "--ignore-errors") => options.ignore_errors = true,
-            (Command::Xml, "--skip-empty") => options.skip_empty = true,
-            (Command::Json, "--pretty-print") => options.pretty_print = true,
-            (Command::Json, "--show-contexts") => options.show_contexts = true,
-            (_, "-q" | "--quiet") => options.quiet = true,
-            (_, "--dump-analysis") => options.dump_analysis = Some(value()?),
-            (_, "-h" | "--help") => options.help = true,
-            _ => return Err(format!("no such option: {arg}\n\n{USAGE}")),
-        }
-    }
-    Ok(options)
+pub fn warn(message: &str) {
+    eprintln!("CoverageWarning: {message}");
 }
 
-/// One measured file, analyzed.
-struct FileOutcome {
-    /// The path as the data file recorded it.
-    measured_name: String,
-    /// coverage.py's `FileReporter.filename`: absolute, symlinks resolved.
-    filename: String,
-    outcome: Result<(FileAnalysis, Results), AnalysisError>,
+pub fn warn_slug(message: &str, slug: &str) {
+    warn(&format!(
+        "{message} ({slug}); see https://coverage.readthedocs.io/en/{}/messages.html#warning-{slug}",
+        data::COVERAGE_VERSION
+    ));
 }
 
 fn main() -> ExitCode {
     let args: Vec<String> = env::args().skip(1).collect();
-    match run(&args) {
-        Ok(code) => code,
-        Err(message) => {
-            println!("{message}");
+    match cli::parse(&args) {
+        Parsed::Help(text) => {
+            println!("{text}");
+            println!("{}", cli::doc_line());
+            ExitCode::SUCCESS
+        }
+        Parsed::Error(message) => {
+            eprintln!("{message}");
+            eprintln!("Use 'fcoverage help' for help.");
+            println!("{}", cli::doc_line());
             ExitCode::from(EXIT_ERROR)
+        }
+        Parsed::Run(command, options, args) => match run(command, *options, args) {
+            Ok(code) => code,
+            Err(message) => {
+                let _ = std::io::stdout().flush();
+                println!("{message}");
+                ExitCode::from(EXIT_ERROR)
+            }
+        },
+    }
+}
+
+fn current_dir() -> Result<PathBuf, String> {
+    let cwd =
+        env::current_dir().map_err(|err| format!("Couldn't find the current directory: {err}"))?;
+    Ok(cwd.canonicalize().unwrap_or(cwd))
+}
+
+fn run(command: Command, options: Options, args: Vec<String>) -> Result<ExitCode, String> {
+    match command {
+        Command::Run | Command::Debug => delegate(command, &args),
+        Command::Erase => {
+            let cwd = current_dir()?;
+            let config = load_config(&cwd, &options)?;
+            erase(&config, &cwd);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Combine => {
+            let cwd = current_dir()?;
+            let config = load_config(&cwd, &options)?;
+            let mut target = if options.append {
+                Target::load(&config.data_file)?
+            } else {
+                Target::fresh(&config.data_file)
+            };
+            let mut aliases = PathAliases::new(&config.paths, config.relative_files, &cwd)?;
+            let message =
+                combine::combine(&mut target, &args, &mut aliases, true, options.keep, &cwd)?;
+            target.save()?;
+            if let Some(message) = message
+                && !options.quiet
+            {
+                eprintln!("{message}");
+            }
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Help => unreachable!("help is handled while parsing"),
+        Command::Html | Command::Json | Command::Lcov | Command::Report | Command::Xml => {
+            report_command(command, options, args)
         }
     }
 }
 
-fn run(args: &[String]) -> Result<ExitCode, String> {
-    let options = parse_args(args)?;
-    let command = match (options.command, options.help) {
-        (Some(command), false) => command,
-        (Some(_), true) => {
-            print!("{USAGE}");
-            return Ok(ExitCode::SUCCESS);
-        }
-        (None, _) => {
-            print!("{COMMANDS}");
-            return Ok(ExitCode::SUCCESS);
-        }
+// `coverage run` and `coverage debug` run in coverage.py itself.
+fn delegate(command: Command, args: &[String]) -> Result<ExitCode, String> {
+    let name = if command == Command::Run {
+        "run"
+    } else {
+        "debug"
     };
-    let cwd =
-        env::current_dir().map_err(|err| format!("Couldn't find the current directory: {err}"))?;
-    let cwd = cwd.canonicalize().unwrap_or(cwd);
-
-    let mut config = config::load(&cwd, options.rcfile.as_deref())?;
-    if let Some(data_file) = options.data_file {
-        config.data_file = data_file;
+    let python = env::var_os("FCOVERAGE_PYTHON")
+        .map(PathBuf::from)
+        .or_else(|| {
+            let exe = env::current_exe().ok()?;
+            let dir = exe.parent()?;
+            ["python", "python3"]
+                .iter()
+                .map(|n| dir.join(n))
+                .find(|p| p.exists())
+        })
+        .unwrap_or_else(|| PathBuf::from("python3"));
+    let mut child = std::process::Command::new(&python);
+    child.args(["-m", "coverage", name]).args(args);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        let err = child.exec();
+        Err(format!(
+            "Couldn't run coverage.py with {}: {err}",
+            python.display()
+        ))
     }
+    #[cfg(not(unix))]
+    {
+        let status = child
+            .status()
+            .map_err(|err| format!("Couldn't run coverage.py with {}: {err}", python.display()))?;
+        Ok(ExitCode::from(status.code().unwrap_or(1) as u8))
+    }
+}
+
+fn load_config(cwd: &Path, options: &Options) -> Result<Config, String> {
+    let mut config = config::load(cwd, options.rcfile.as_deref())?;
+    if let Some(data_file) = &options.data_file
+        && !data_file.is_empty()
+    {
+        config.data_file = data_file.clone();
+    }
+    Ok(config)
+}
+
+fn erase(config: &Config, cwd: &Path) {
+    let _ = fs::remove_file(cwd.join(&config.data_file));
+    if config.parallel {
+        let absolute = combine::abs_path(&config.data_file, cwd);
+        if let Some((dir, local)) = absolute.rsplit_once('/') {
+            let prefix = format!("{local}.");
+            if let Ok(entries) = fs::read_dir(if dir.is_empty() { "/" } else { dir }) {
+                for entry in entries.flatten() {
+                    let name = entry.file_name().to_string_lossy().into_owned();
+                    if name.starts_with(&prefix)
+                        && (local.starts_with('.') || !name.starts_with('.'))
+                    {
+                        let _ = fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn apply_report_options(
+    config: &mut Config,
+    command: Command,
+    options: &Options,
+) -> Result<(), String> {
+    if options.ignore_errors {
+        config.ignore_errors = true;
+    }
+    if let Some(include) = cli::unshell_list(&options.include) {
+        config.provenance.cli_include = Some(include.clone());
+        config.report_include = Some(include);
+    }
+    if let Some(omit) = cli::unshell_list(&options.omit) {
+        config.provenance.cli_omit = Some(omit.clone());
+        config.report_omit = Some(omit);
+    }
+    config.provenance.cli_debug = cli::unshell_list(&options.debug);
+    if let Some(contexts) = cli::unshell_list(&options.contexts) {
+        config.report_contexts = Some(contexts);
+    }
+    if let Some(precision) = options.precision {
+        config.precision = usize::try_from(precision)
+            .map_err(|_| format!("Precision must not be negative: {precision}"))?;
+    }
+    match command {
+        Command::Report => {
+            if options.show_missing {
+                config.show_missing = true;
+            }
+            if let Some(skip) = options.skip_covered {
+                config.skip_covered = skip;
+            }
+            if options.skip_empty {
+                config.skip_empty = true;
+            }
+            if let Some(sort) = &options.sort {
+                config.sort = Some(sort.clone());
+            }
+            if let Some(format) = &options.format {
+                config.format = Some(format.clone());
+            }
+        }
+        Command::Html => {
+            if let Some(directory) = &options.directory {
+                config.html_dir = directory.clone();
+            }
+            if let Some(title) = &options.title {
+                config.html_title = title.clone();
+            }
+            if let Some(skip) = options.skip_covered {
+                config.html_skip_covered = Some(skip);
+            }
+            if options.skip_empty {
+                config.html_skip_empty = Some(true);
+            }
+            if options.show_contexts {
+                config.show_contexts = true;
+            }
+        }
+        Command::Xml => {
+            if let Some(outfile) = &options.outfile {
+                config.xml_output = outfile.clone();
+            }
+            if options.skip_empty {
+                config.skip_empty = true;
+            }
+        }
+        Command::Json => {
+            if let Some(outfile) = &options.outfile {
+                config.json_output = outfile.clone();
+            }
+            if options.pretty_print {
+                config.json_pretty_print = true;
+            }
+            if options.show_contexts {
+                config.json_show_contexts = true;
+            }
+        }
+        Command::Lcov => {
+            if let Some(outfile) = &options.outfile {
+                config.lcov_output = outfile.clone();
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+// Loads the data file and merges any parallel data files into it, as every
+// report command does first.
+fn load_data(config: &Config, keep: bool, quiet: bool, cwd: &Path) -> Result<CoverageData, String> {
+    let mut target = if config.parallel && !Path::new(&config.data_file).exists() {
+        Target::fresh(&config.data_file)
+    } else {
+        Target::load(&config.data_file)?
+    };
+    let mut aliases = PathAliases::new(&config.paths, config.relative_files, cwd)?;
+    let message = combine::combine(&mut target, &[], &mut aliases, false, keep, cwd)?;
+    target.save()?;
+    if let Some(message) = message
+        && !quiet
+    {
+        eprintln!("{message}");
+    }
+    let mut data = target.data;
+    if !config.paths.is_empty() {
+        let mut aliases = PathAliases::new(&config.paths, config.relative_files, cwd)?;
+        let mut mapped = CoverageData::default();
+        let mut map = |path: &str| aliases.map(path);
+        data::update(&mut mapped, "", &data, "", &mut map)?;
+        data = mapped;
+    }
+    Ok(data)
+}
+
+fn output_path(config: &Config, command: Command) -> Option<&str> {
+    match command {
+        Command::Xml => Some(&config.xml_output),
+        Command::Json => Some(&config.json_output),
+        Command::Lcov => Some(&config.lcov_output),
+        _ => None,
+    }
+}
+
+fn report_command(
+    command: Command,
+    options: Options,
+    args: Vec<String>,
+) -> Result<ExitCode, String> {
+    let cwd = current_dir()?;
+    let mut config = load_config(&cwd, &options)?;
+    let data = load_data(&config, options.keep_combined, options.quiet, &cwd)?;
+    apply_report_options(&mut config, command, &options)?;
     if let Some(fail_under) = options.fail_under {
         config.fail_under = fail_under;
     }
-    if let Some(include) = options.include {
-        config.report_include = include;
-    }
-    if let Some(omit) = options.omit {
-        config.report_omit = omit;
-    }
-    config.ignore_errors |= options.ignore_errors;
-    config.skip_empty |= options.skip_empty;
-    config.json_pretty_print |= options.pretty_print;
-    config.json_show_contexts |= options.show_contexts;
-    let output = options.output.unwrap_or_else(|| match command {
-        Command::Xml => config.xml_output.clone(),
-        Command::Json => config.json_output.clone(),
-    });
-    if command == Command::Json && config.json_show_contexts {
-        return Err(
-            "show_contexts changes the JSON report and fcoverage doesn't implement it".to_string(),
-        );
-    }
-    if !(0.0..=100.0).contains(&config.fail_under) {
-        return Err(format!(
-            "fail_under={} is invalid. Must be between 0 and 100.",
-            config.fail_under
-        ));
-    }
 
-    if !Path::new(&config.data_file).exists() {
-        return Err("No data to report.".to_string());
-    }
-    let data = data::read(&config.data_file)?;
-    let outcomes = analyze_all(&config, &data, &cwd, command == Command::Json)?;
-
-    if let Some(path) = &options.dump_analysis {
-        dump::write(path, &outcomes).map_err(|err| format!("Couldn't write {path}: {err}"))?;
-    }
-
-    let reported = reportable(&config, &outcomes)?;
-    let relative_dir = format!("{}/", cwd.to_string_lossy().trim_end_matches('/'));
-    let (document, total, report_type) = match command {
-        Command::Xml => {
-            let (document, total) = build_xml(&config, &reported, data.has_arcs, &relative_dir);
-            (document, total, "XML report")
+    let analyzed = analyze_all(&config, &data, &args, &cwd, command);
+    let outcomes = match analyzed.and_then(|outcomes| {
+        if let Ok(path) = env::var("FCOVERAGE_DUMP_ANALYSIS") {
+            dump::write(&path, &outcomes).map_err(|err| format!("Couldn't write {path}: {err}"))?;
         }
-        Command::Json => {
-            let (document, total) = build_json(&config, &reported, data.has_arcs, &relative_dir);
-            (document, total, "JSON report")
+        Ok(outcomes)
+    }) {
+        Ok(outcomes) => outcomes,
+        Err(message) => {
+            discard_output(&config, command);
+            return Err(message);
         }
     };
-    if output == "-" {
-        std::io::stdout()
-            .write_all(document.as_bytes())
-            .map_err(|err| format!("Couldn't write the report: {err}"))?;
-    } else {
-        let path = PathBuf::from(&output);
-        if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
-            fs::create_dir_all(parent)
-                .map_err(|err| format!("Couldn't create {}: {err}", parent.display()))?;
+    let reported = match reportable(&config, &outcomes) {
+        Ok(reported) => reported,
+        Err(message) => {
+            discard_output(&config, command);
+            return Err(message);
         }
-        fs::write(&path, document)
-            .map_err(|err| format!("Couldn't write {}: {err}", path.display()))?;
-        if !options.quiet {
-            eprintln!("Wrote {report_type} to {output}");
+    };
+
+    let relative_dir = format!("{}/", cwd.to_string_lossy().trim_end_matches('/'));
+    let has_arcs = data.has_arcs;
+    let total = match command {
+        Command::Xml => {
+            let (document, total) = build_xml(&config, &reported, has_arcs, &relative_dir, &cwd);
+            write_report(&config.xml_output, &document, "XML report", options.quiet)?;
+            total
         }
-    }
+        Command::Json => {
+            let (document, total) = build_json(&config, &reported, has_arcs);
+            write_report(&config.json_output, &document, "JSON report", options.quiet)?;
+            total
+        }
+        Command::Lcov => {
+            let (document, total) = lcov::render(&config, &reported, has_arcs);
+            write_report(&config.lcov_output, &document, "LCOV report", options.quiet)?;
+            total
+        }
+        Command::Report => {
+            let (text, total) = summary::render(&config, &reported, has_arcs)?;
+            let mut stdout = std::io::stdout().lock();
+            stdout
+                .write_all(text.as_bytes())
+                .map_err(|err| format!("Couldn't write the report: {err}"))?;
+            total
+        }
+        Command::Html => html::write(&config, &reported, has_arcs, &data, &cwd, options.quiet)?,
+        _ => unreachable!(),
+    };
 
     if let Some(message) = fail_under_message(total, config.fail_under, config.precision) {
         println!("Coverage failure: {message}");
@@ -278,13 +402,53 @@ fn run(args: &[String]) -> Result<ExitCode, String> {
     Ok(ExitCode::SUCCESS)
 }
 
-/// Analyzes every measured file the report keeps, in parallel. The result is
-/// in coverage.py's reporting order.
+// `render_report` opens the output file before reporting and deletes it when
+// the report fails.
+fn discard_output(config: &Config, command: Command) {
+    if let Some(path) = output_path(config, command)
+        && path != "-"
+    {
+        let path = Path::new(path);
+        if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::remove_file(path);
+    }
+}
+
+fn write_report(
+    output: &str,
+    document: &str,
+    report_type: &str,
+    quiet: bool,
+) -> Result<(), String> {
+    if output == "-" {
+        std::io::stdout()
+            .write_all(document.as_bytes())
+            .map_err(|err| format!("Couldn't write the report: {err}"))?;
+        return Ok(());
+    }
+    let path = PathBuf::from(output);
+    if let Some(parent) = path.parent().filter(|dir| !dir.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("Couldn't create {}: {err}", parent.display()))?;
+    }
+    fs::write(&path, document)
+        .map_err(|err| format!("Couldn't write {}: {err}", path.display()))?;
+    if !quiet {
+        eprintln!("Wrote {report_type} to {output}");
+    }
+    Ok(())
+}
+
+// Analyzes every file the report covers, in parallel, in coverage.py's
+// reporting order.
 fn analyze_all(
     config: &Config,
-    data: &data::CoverageData,
+    data: &CoverageData,
+    morfs: &[String],
     cwd: &Path,
-    want_regions: bool,
+    command: Command,
 ) -> Result<Vec<FileOutcome>, String> {
     let regexes = Regexes {
         exclude: match config.exclude_list.as_slice() {
@@ -299,76 +463,112 @@ fn analyze_all(
             .concat(),
         )?,
     };
-    let include = match config.report_include.as_slice() {
-        [] => None,
-        patterns => Some(GlobMatcher::new(patterns, cwd)?),
+    let matcher = |patterns: &Option<Vec<String>>| -> Result<Option<GlobMatcher>, String> {
+        match patterns.as_deref() {
+            None | Some([]) => Ok(None),
+            Some(patterns) => GlobMatcher::new(patterns, cwd).map(Some),
+        }
     };
-    let omit = match config.report_omit.as_slice() {
-        [] => None,
-        patterns => Some(GlobMatcher::new(patterns, cwd)?),
-    };
+    let include = matcher(&config.report_include)?;
+    let omit = matcher(&config.report_omit)?;
 
-    let nothing = Measured::default();
-    let mut outcomes: Vec<FileOutcome> =
-        data.files
-            .par_iter()
-            .map_init(
-                || regexes.clone(),
-                |regexes, (measured_name, _)| {
-                    let filename = paths::abs_file(paths::source_for_file(measured_name), cwd);
-                    if include
-                        .as_ref()
-                        .is_some_and(|matcher| !matcher.matches(&filename))
-                        || omit
-                            .as_ref()
-                            .is_some_and(|matcher| matcher.matches(&filename))
-                    {
-                        return None;
-                    }
-                    // coverage.py looks the measurements up by the resolved name, so a
-                    // file recorded through a symlink reports as never run.
-                    let measured = data.files.get(&filename).unwrap_or(&nothing);
-                    let outcome =
-                        analysis::analyze_file(&filename, regexes, data.has_arcs, want_regions)
-                            .map(|analysis| {
-                                let results = report::results(&analysis, measured);
-                                (analysis, results)
-                            });
-                    Some(FileOutcome {
-                        measured_name: measured_name.clone(),
-                        filename,
-                        outcome,
-                    })
-                },
-            )
-            .flatten()
-            .collect();
-    if outcomes.is_empty() {
+    let uses_contexts = matches!(command, Command::Json | Command::Report | Command::Html);
+    let allowed = if uses_contexts {
+        data.query_contexts(config.report_contexts.as_deref())?
+    } else {
+        None
+    };
+    let show_contexts = match command {
+        Command::Json => config.json_show_contexts,
+        Command::Html => config.show_contexts,
+        _ => false,
+    };
+    let want_regions = matches!(command, Command::Json | Command::Html | Command::Lcov);
+
+    let names: Vec<&str> = if morfs.is_empty() {
+        data.files.iter().map(|(name, _)| name.as_str()).collect()
+    } else {
+        morfs.iter().map(String::as_str).collect()
+    };
+    let mut selected: Vec<(String, String, String)> = names
+        .into_iter()
+        .filter_map(|morf| {
+            let source = paths::source_for_file(morf);
+            let filename = if config.relative_files {
+                source.to_string()
+            } else {
+                paths::abs_file(source, cwd)
+            };
+            let excluded = include.as_ref().is_some_and(|m| !m.matches(&filename))
+                || omit.as_ref().is_some_and(|m| m.matches(&filename));
+            let relname = paths::relative_filename(source, cwd).to_string();
+            (!excluded).then(|| (filename, morf.to_string(), relname))
+        })
+        .collect();
+    if selected.is_empty() {
         return Err("No data to report.".to_string());
     }
-    outcomes.sort_by(|a, b| (&a.filename, &a.measured_name).cmp(&(&b.filename, &b.measured_name)));
+    selected.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+
+    let nothing = data::FileData::default();
+    let outcomes = selected
+        .into_par_iter()
+        .map_init(
+            || regexes.clone(),
+            |regexes, (filename, morf, relname)| {
+                let key = if config.relative_files {
+                    paths::relative_filename(&filename, cwd).to_string()
+                } else {
+                    filename.clone()
+                };
+                let file = data.file(&key).unwrap_or(&nothing);
+                let measured = data.measured(file, allowed.as_deref());
+                let outcome =
+                    analysis::analyze_file(&filename, regexes, data.has_arcs, want_regions).map(
+                        |analysis| {
+                            let results = report::results(&analysis, &measured);
+                            (analysis, results)
+                        },
+                    );
+                let contexts =
+                    show_contexts.then(|| data.contexts_by_lineno(file, allowed.as_deref()));
+                FileOutcome {
+                    measured_name: morf,
+                    filename,
+                    relname,
+                    outcome,
+                    contexts,
+                }
+            },
+        )
+        .collect();
     Ok(outcomes)
 }
 
-/// coverage.py's `get_analysis_to_report` error policy: the files a report
-/// shows, or the error that stops it.
+// coverage.py's `get_analysis_to_report` error policy: the files a report
+// shows, or the error that stops it.
 fn reportable<'a>(
     config: &Config,
     outcomes: &'a [FileOutcome],
-) -> Result<Vec<(&'a FileOutcome, &'a FileAnalysis, &'a Results)>, String> {
+) -> Result<Vec<Reported<'a>>, String> {
     let mut reported = Vec::with_capacity(outcomes.len());
     for file in outcomes {
         let filename = &file.filename;
         match &file.outcome {
-            Ok((analysis, results)) => reported.push((file, analysis, results)),
+            Ok((analysis, results)) => reported.push(Reported {
+                file,
+                analysis,
+                results,
+            }),
             Err(AnalysisError::NotPython(message)) => {
                 // A file that was never meant to be Python is skipped quietly.
                 if paths::should_be_python(filename) {
                     if !config.ignore_errors {
                         return Err(message.clone());
                     }
-                    eprintln!(
-                        "fcoverage warning: Couldn't parse Python file '{filename}' (couldnt-parse)"
+                    warn_slug(
+                        &format!("Couldn't parse Python file '{filename}'"),
+                        "couldnt-parse",
                     );
                 }
             }
@@ -378,13 +578,14 @@ fn reportable<'a>(
                         AnalysisError::NoSource(_) => format!(
                             "{}; see https://coverage.readthedocs.io/en/{}/messages.html#error-no-source",
                             message.trim_end_matches('.'),
-                            xml::COVERAGE_VERSION,
+                            data::COVERAGE_VERSION,
                         ),
                         _ => message.clone(),
                     });
                 }
-                eprintln!(
-                    "fcoverage warning: Couldn't parse '{filename}': {message} (couldnt-parse)"
+                warn_slug(
+                    format!("Couldn't parse '{filename}': {message}").trim_end(),
+                    "couldnt-parse",
                 );
             }
         }
@@ -392,40 +593,65 @@ fn reportable<'a>(
     Ok(reported)
 }
 
-/// coverage.py's `XmlReporter.report`.
+// coverage.py's `XmlReporter.report`.
 fn build_xml(
     config: &Config,
-    reported: &[(&FileOutcome, &FileAnalysis, &Results)],
+    reported: &[Reported],
     has_arcs: bool,
     relative_dir: &str,
+    cwd: &Path,
 ) -> (String, f64) {
     let mut source_paths: Vec<String> = Vec::new();
+    for src in config.source.iter().flatten() {
+        if cwd.join(src).exists() {
+            let src = if config.relative_files {
+                src.trim_end_matches(['/', '\\']).to_string()
+            } else {
+                paths::abs_file(src, cwd)
+            };
+            if !source_paths.contains(&src) {
+                source_paths.push(src);
+            }
+        }
+    }
     let mut xml_report = xml::Report::default();
+    let _ = relative_dir;
 
-    for (file, analysis, results) in reported {
-        let filename = &file.filename;
-        if config.skip_empty && analysis.statements.is_empty() {
+    for item in reported {
+        let filename = item.file.filename.replace('\\', "/");
+        if config.skip_empty && item.analysis.statements.is_empty() {
             continue;
         }
-
         let under_source = source_paths.iter().find(|source_path| {
-            filename
-                .strip_prefix(source_path.as_str())
-                .is_some_and(|rest| rest.starts_with('/'))
+            let source_path = if config.relative_files {
+                (*source_path).clone()
+            } else {
+                paths::abs_file(source_path, cwd)
+            };
+            filename.starts_with(&format!("{}/", source_path.replace('\\', "/")))
         });
         let rel_name = match under_source {
             Some(source_path) => filename[source_path.len() + 1..].to_string(),
             None => {
-                let rel_name = filename.strip_prefix(relative_dir).unwrap_or(filename);
-                let source_path =
-                    filename[..filename.len() - rel_name.len()].trim_end_matches(['/', '\\']);
-                source_paths.push(source_path.to_string());
-                rel_name.to_string()
+                let rel_name = item.file.relname.replace('\\', "/");
+                let source_path = item.file.filename
+                    [..item.file.filename.len().saturating_sub(rel_name.len())]
+                    .trim_end_matches(['/', '\\']);
+                if !source_paths.iter().any(|s| s == source_path) {
+                    source_paths.push(source_path.to_string());
+                }
+                rel_name
             }
         };
         let rel_name = xml::neutralize_control(&rel_name);
-        let lines = xml::class_lines(analysis, results);
-        xml_report.add_class(&rel_name, config.xml_package_depth, has_arcs, &lines);
+        let lines = xml::class_lines(item.analysis, item.results);
+        xml_report.add_class(
+            &rel_name,
+            config.xml_package_depth,
+            &cwd.to_string_lossy(),
+            has_arcs,
+            &lines,
+        );
     }
 
     let timestamp_ms = SystemTime::now()
@@ -434,20 +660,17 @@ fn build_xml(
     xml_report.render(&source_paths, has_arcs, timestamp_ms)
 }
 
-/// coverage.py's `JsonReporter.report`. It keeps empty files whatever
-/// `skip_empty` says, as coverage.py does.
-fn build_json(
-    config: &Config,
-    reported: &[(&FileOutcome, &FileAnalysis, &Results)],
-    has_arcs: bool,
-    relative_dir: &str,
-) -> (String, f64) {
-    let mut report = json::Report::new(has_arcs, config.precision);
-    for (file, analysis, results) in reported {
-        // `relative_filename` of the name as measured, not as resolved.
-        let name = paths::source_for_file(&file.measured_name);
-        let key = name.strip_prefix(relative_dir).unwrap_or(name);
-        report.add_file(key, analysis, results);
+// coverage.py's `JsonReporter.report`. It keeps empty files whatever
+// `skip_empty` says, as coverage.py does.
+fn build_json(config: &Config, reported: &[Reported], has_arcs: bool) -> (String, f64) {
+    let mut report = json::Report::new(has_arcs, config.precision, config.json_show_contexts);
+    for item in reported {
+        report.add_file(
+            &item.file.relname,
+            item.analysis,
+            item.results,
+            item.file.contexts.as_ref(),
+        );
     }
     // `datetime.now().isoformat()`: local time, microseconds only when nonzero.
     let now = chrono::Local::now();
@@ -459,7 +682,7 @@ fn build_json(
     report.render(config.json_pretty_print, &timestamp)
 }
 
-/// coverage.py's `should_fail_under` and `format_fail_under_msg`.
+// coverage.py's `should_fail_under` and `format_fail_under_msg`.
 fn fail_under_message(total: f64, fail_under: f64, precision: usize) -> Option<String> {
     // Use at least the decimal places the threshold itself is written with.
     let precision = if fail_under == fail_under.trunc() {

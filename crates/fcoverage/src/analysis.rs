@@ -1,5 +1,5 @@
-//! What one source file says about itself, independent of any measurement:
-//! coverage.py's `PythonParser` plus `PythonFileReporter.no_branch_lines`.
+// What one source file says about itself, independent of any measurement:
+// coverage.py's `PythonParser` plus `PythonFileReporter.no_branch_lines`.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -14,7 +14,7 @@ use crate::tokens::{self, Multiline};
 
 #[derive(Clone)]
 pub struct Regexes {
-    /// `None` when the exclusion list is empty.
+    // `None` when the exclusion list is empty.
     pub exclude: Option<LineRegex>,
     pub partial: LineRegex,
 }
@@ -23,17 +23,17 @@ pub struct FileAnalysis {
     pub statements: BTreeSet<i32>,
     pub excluded: BTreeSet<i32>,
     pub multiline: Multiline,
-    /// Lines whose untaken branches are not reported.
+    // Lines whose untaken branches are not reported.
     pub no_branch: BTreeSet<i32>,
-    /// `None` when the data holds lines only, so arcs are never asked for.
+    // `None` when the data holds lines only, so arcs are never asked for.
     pub arcs: Option<ArcAnalysis>,
-    /// `None` unless asked for: only the JSON report reads them.
+    // `None` unless asked for: only the JSON report reads them.
     pub regions: Option<FileRegions>,
 }
 
 pub struct FileRegions {
     pub regions: Vec<CodeRegion>,
-    /// `len(source.splitlines())`.
+    // `len(source.splitlines())`.
     pub line_count: usize,
 }
 
@@ -41,6 +41,7 @@ pub struct ArcAnalysis {
     pub possible: BTreeSet<Arc>,
     pub exit_counts: BTreeMap<i32, u32>,
     with_jump_fixers: HashMap<Arc, Option<Arc>>,
+    pub actions: HashMap<Arc, String>,
 }
 
 #[derive(Debug)]
@@ -73,7 +74,7 @@ impl FileAnalysis {
 }
 
 impl ArcAnalysis {
-    /// coverage.py's `translate_arcs`.
+    // coverage.py's `translate_arcs`.
     pub fn translate(
         &self,
         multiline: &Multiline,
@@ -212,6 +213,7 @@ pub fn analyze(
             possible,
             exit_counts,
             with_jump_fixers: facts.with_jump_fixers,
+            actions: facts.actions,
         })
     } else {
         None
