@@ -1,6 +1,6 @@
-[![PyPI](https://img.shields.io/pypi/v/fcoverage?cacheSeconds=3600)](https://pypi.org/project/fcoverage/)
+[![PyPI](https://badge.fury.io/py/fcoverage.svg)](https://pypi.org/project/fcoverage/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Python versions](https://img.shields.io/pypi/pyversions/fcoverage?cacheSeconds=3600)](https://pypi.org/project/fcoverage/)
+[![Python versions](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)](https://pypi.org/project/fcoverage/)
 
 # fcoverage
 
