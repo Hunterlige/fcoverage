@@ -14,6 +14,8 @@ use std::sync::LazyLock;
 
 use rayon::prelude::*;
 use ruff_python_parser::{parse_module, parse_unchecked_source};
+
+use crate::python::PythonVersion;
 use serde_json::Value as Json;
 
 use crate::Reported;
@@ -244,6 +246,7 @@ struct Globals {
     has_arcs: bool,
     extra_css: Option<String>,
     statics: HashMap<&'static str, String>,
+    version: PythonVersion,
 }
 
 // `files.flat_rootname`.
@@ -771,6 +774,7 @@ pub fn write(
     data: &CoverageData,
     cwd: &Path,
     quiet: bool,
+    version: PythonVersion,
 ) -> Result<f64, String> {
     let directory = PathBuf::from(&config.html_dir);
     let skip_covered = config.html_skip_covered.unwrap_or(config.skip_covered);
@@ -866,6 +870,7 @@ pub fn write(
         has_arcs,
         extra_css: config.extra_css.clone(),
         statics,
+        version,
     };
     let allowed = data.query_contexts(config.report_contexts.as_deref())?;
     let rendered: Vec<Result<Rendered, String>> = to_report
@@ -1223,7 +1228,13 @@ fn render_page(ftr: &FileToReport, source: &Source, globals: &Globals, config: &
         None => source,
     };
     let soft_key_lines = highlight::soft_key_lines(body, tokens_source);
-    let html_lines = highlight::html_lines(text, parsed.tokens(), &soft_key_lines);
+    let version = globals.version;
+    let html_lines = highlight::html_lines(
+        text,
+        parsed.tokens(),
+        &soft_key_lines,
+        version < PythonVersion::PY312,
+    );
 
     let file_analysis = ftr.item.analysis;
     let analysis = &ftr.analysis;
@@ -1233,7 +1244,7 @@ fn render_page(ftr: &FileToReport, source: &Source, globals: &Globals, config: &
         missing_branches.entry(from).or_default().push(to);
     }
     let descriptions = (!missing_branches.is_empty()).then(|| {
-        let facts = statements::collect(body, tokens_source);
+        let facts = statements::collect(body, tokens_source, version);
         let mut is_statement = vec![false; tokens_source.line_count() + 2];
         for line in facts.starts {
             if let Some(slot) = is_statement.get_mut(file_analysis.first_line(line) as usize) {

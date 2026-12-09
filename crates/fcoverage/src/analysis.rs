@@ -3,10 +3,12 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-use ruff_python_parser::parse_module;
+use ruff_python_ast::ModModule;
+use ruff_python_parser::{Mode, ParseOptions, Parsed, UnsupportedSyntaxErrorKind};
 
 use crate::arcs::{self, Arc};
 use crate::pyregex::LineRegex;
+use crate::python::PythonVersion;
 use crate::regions::{self, CodeRegion};
 use crate::source::{Source, SourceError};
 use crate::statements::{self, ExclusionRule};
@@ -99,9 +101,65 @@ pub fn analyze_file(
     regexes: &Regexes,
     want_arcs: bool,
     want_regions: bool,
+    version: PythonVersion,
 ) -> Result<FileAnalysis, AnalysisError> {
     let source = Source::read(filename)?;
-    analyze(&source, filename, regexes, want_arcs, want_regions)
+    analyze(&source, filename, regexes, want_arcs, want_regions, version)
+}
+
+/// Parses `text` as the Python of `version` does, rejecting newer syntax.
+fn parse(text: &str, version: PythonVersion) -> Result<Parsed<ModModule>, (String, u32)> {
+    let options = ParseOptions::from(Mode::Module).with_target_version(version);
+    let parsed = ruff_python_parser::parse(text, options)
+        .map_err(|err| (err.error.to_string(), err.location.start().to_u32()))?;
+    if let Some(err) = parsed.unsupported_syntax_errors().first() {
+        let offset = err.range.start().to_u32();
+        return Err((cpython_message(&err.kind, text, offset), offset));
+    }
+    match parsed.try_into_module() {
+        Some(module) => Ok(module),
+        None => unreachable!("module mode parses a module"),
+    }
+}
+
+/// What an older CPython says about syntax it doesn't know yet.
+fn cpython_message(kind: &UnsupportedSyntaxErrorKind, text: &str, offset: u32) -> String {
+    use UnsupportedSyntaxErrorKind as Kind;
+    let after_def = || {
+        // `def f[T]` expects `(` after the name; `class C[T]` is plain invalid.
+        let before = text[..offset as usize].trim_end();
+        let before = before.trim_end_matches(|c: char| c.is_alphanumeric() || c == '_');
+        before.trim_end().ends_with("def")
+    };
+    // ruff keeps the inner kinds private, so they are told apart by name.
+    let inner = match kind {
+        Kind::Pep701FString(inner) => format!("{inner:?}"),
+        Kind::UnpackingInComprehension(inner) => format!("{inner:?}"),
+        _ => String::new(),
+    };
+    match (kind, inner.as_str()) {
+        (Kind::TypeParameterList | Kind::TypeParamDefault, _) if after_def() => "expected '('",
+        (Kind::Pep701FString(_), "NestedQuote") => "f-string: expecting '}'",
+        (Kind::Pep701FString(_), "Backslash") => {
+            "f-string expression part cannot include a backslash"
+        }
+        (Kind::Pep701FString(_), "Comment") => "f-string expression part cannot include '#'",
+        (Kind::Pep701FString(_), _) => {
+            let line = text[..offset as usize].matches('\n').count() + 1;
+            return format!("unterminated string literal (detected at line {line})");
+        }
+        (Kind::UnparenthesizedExceptionTypes, _) => {
+            "multiple exception types must be parenthesized"
+        }
+        (Kind::UnpackingInComprehension(_), "DictInDict") => {
+            "dict unpacking cannot be used in dict comprehension"
+        }
+        (Kind::UnpackingInComprehension(_), _) => {
+            "iterable unpacking cannot be used in comprehension"
+        }
+        _ => "invalid syntax",
+    }
+    .to_string()
 }
 
 pub fn analyze(
@@ -110,12 +168,12 @@ pub fn analyze(
     regexes: &Regexes,
     want_arcs: bool,
     want_regions: bool,
+    version: PythonVersion,
 ) -> Result<FileAnalysis, AnalysisError> {
-    let parsed = parse_module(&source.text).map_err(|err| {
+    let parsed = parse(&source.text, version).map_err(|(message, offset)| {
         AnalysisError::NotPython(format!(
-            "Couldn't parse '{filename}' as Python source: '{}' at line {}",
-            err.error,
-            source.line_of(err.location.start().to_u32()),
+            "Couldn't parse '{filename}' as Python source: '{message}' at line {}",
+            source.line_of(offset),
         ))
     })?;
     let body = &parsed.syntax().body;
@@ -134,7 +192,7 @@ pub fn analyze(
         .map(|line| multiline.first(*line))
         .collect();
 
-    let facts = statements::collect(body, source);
+    let facts = statements::collect(body, source, version);
     let mut starts = facts.starts;
     starts.sort_unstable();
     starts.dedup();

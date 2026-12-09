@@ -116,8 +116,14 @@ fn class_of(kind: TokenKind) -> (Kind, &'static str) {
 }
 
 // The token stream `tokenize.generate_tokens` would produce, less the INDENT,
-// DEDENT and ENDMARKER tokens, which never change the output.
-fn python_tokens<'a>(text: &'a str, tokens: &Tokens, pos: &Positions<'a>) -> Vec<Tok<'a>> {
+// DEDENT and ENDMARKER tokens, which never change the output. Before 3.12 it
+// makes each f-string, replacement fields and all, one string token.
+fn python_tokens<'a>(
+    text: &'a str,
+    tokens: &Tokens,
+    pos: &Positions<'a>,
+    fstrings_are_strings: bool,
+) -> Vec<Tok<'a>> {
     let mut out: Vec<Tok> = Vec::with_capacity(tokens.len() + 16);
     let newlines = |from: usize, to: usize, out: &mut Vec<Tok<'a>>| {
         let gap = &text.as_bytes()[from..to];
@@ -138,8 +144,39 @@ fn python_tokens<'a>(text: &'a str, tokens: &Tokens, pos: &Positions<'a>) -> Vec
     let mut prev = 0usize;
     // Whether each enclosing f- or t-string is raw.
     let mut raw: Vec<bool> = Vec::new();
+    // Where the outermost f-string started, while one is being joined.
+    let mut joined: Option<usize> = None;
     for token in tokens {
         let kind = token.kind();
+        if fstrings_are_strings {
+            match kind {
+                TokenKind::FStringStart => {
+                    raw.push(false);
+                    joined.get_or_insert(token.start().to_usize());
+                    continue;
+                }
+                TokenKind::FStringEnd => {
+                    raw.pop();
+                    if raw.is_empty()
+                        && let Some(start) = joined.take()
+                    {
+                        let end = token.end().to_usize();
+                        newlines(prev, start, &mut out);
+                        prev = end;
+                        out.push(Tok {
+                            kind: Kind::String,
+                            class: "str",
+                            text: text[start..end].into(),
+                            start: pos.at(start),
+                            end: pos.at(end),
+                        });
+                    }
+                    continue;
+                }
+                _ if joined.is_some() => continue,
+                _ => {}
+            }
+        }
         if matches!(
             kind,
             TokenKind::Newline
@@ -282,7 +319,12 @@ pub fn escape_into(text: &str, out: &mut String) {
 
 // Each source line as HTML: the token spans `HtmlReporter.write_html_page`
 // builds from `source_token_lines`.
-pub fn html_lines(text: &str, tokens: &Tokens, soft_key_lines: &HashSet<i32>) -> Vec<String> {
+pub fn html_lines(
+    text: &str,
+    tokens: &Tokens,
+    soft_key_lines: &HashSet<i32>,
+    fstrings_are_strings: bool,
+) -> Vec<String> {
     let mut line_starts = vec![0];
     line_starts.extend(
         text.bytes()
@@ -291,7 +333,10 @@ pub fn html_lines(text: &str, tokens: &Tokens, soft_key_lines: &HashSet<i32>) ->
             .map(|(i, _)| i + 1),
     );
     let pos = Positions { text, line_starts };
-    let toks = phys_tokens(python_tokens(text, tokens, &pos), &pos);
+    let toks = phys_tokens(
+        python_tokens(text, tokens, &pos, fstrings_are_strings),
+        &pos,
+    );
 
     let mut lines = Vec::with_capacity(pos.line_starts.len());
     let mut line = String::new();

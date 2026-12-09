@@ -31,8 +31,7 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      # fcoverage reproduces CPython 3.14's line tables, so the parity tests run
-      # coverage.py on 3.14 (.python-version).
+      # The parity tests run coverage.py on 3.14 (.python-version).
       - uses: astral-sh/setup-uv@v10.4.2
         with:
           enable-cache: true

@@ -68,7 +68,7 @@ def main() -> None:
         try:
             parser = PythonParser(filename=str(path))
             parser.parse_source()
-        except CoverageException, SyntaxError, UnicodeDecodeError:
+        except (CoverageException, SyntaxError, UnicodeDecodeError):
             continue
         parsed.append((path.relative_to(args.source.resolve()), set(parser.arcs())))
 

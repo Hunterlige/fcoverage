@@ -1,12 +1,19 @@
 [![PyPI](https://badge.fury.io/py/fcoverage.svg)](https://pypi.org/project/fcoverage/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Python versions](https://img.shields.io/badge/python-3.14-blue)](https://pypi.org/project/fcoverage/)
+[![Python versions](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14%20%7C%203.15-blue)](https://pypi.org/project/fcoverage/)
 
 # fcoverage
 
 A fast, drop-in replacement for the `coverage` command, written in Rust. It reads the
-same `.coverage` files and config as coverage.py 7.17.5 on CPython 3.14, takes the same
-options, and prints and writes the same output, byte for byte apart from timestamps.
+same `.coverage` files and config as coverage.py 7.17.5, takes the same options, and
+prints and writes the same output, byte for byte apart from timestamps.
+
+- ⚡️ 96x faster than `coverage xml` on SymPy, 67x on Django
+- 🎯 Same reports as coverage.py 7.17.5, byte for byte
+- 🧩 `report`, `xml`, `json`, `lcov`, and `html`, plus `combine` and `erase`
+- 🪶 One Rust binary, installable via pip, with no Python dependencies
+- 🐍 Python 3.11 to 3.15
+- 🧵 Analyzes source files in parallel
 
 <p align="center">
   <picture align="center">
@@ -42,10 +49,13 @@ fcoverage html
 `FCOVERAGE_PYTHON`, else the `python` next to the fcoverage binary, else `python3`.
 `annotate` is not supported, since coverage.py marks it obsolete.
 
+The reports also come out as coverage.py's would on that same Python, since the Python
+version decides which lines count as statements.
+
 ## How it works
 
 Most of the time a coverage.py report takes goes to analyzing source files in Python. fcoverage does the same analysis with ruff's parser, in parallel. It models which
-lines CPython 3.14 compiles code for and ports coverage.py's branch analysis, its function
+lines CPython 3.11 to 3.15 compile code for and ports coverage.py's branch analysis, its function
 and class regions, and every report layout.
 
 ## Limitations

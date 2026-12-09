@@ -1,11 +1,15 @@
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
 ROOT = Path(__file__).resolve().parent.parent
+
+# fcoverage models the compiler of the Python that coverage.py runs on: this one.
+os.environ["FCOVERAGE_PYTHON"] = sys.executable
 
 
 @pytest.fixture(scope="session")

@@ -6,6 +6,8 @@
 //! elimination drops (statements after a `return`, the body of `if False:`,
 //! code after `while True:` with no `break`, ...).
 
+use std::collections::HashMap;
+
 use ruff_python_ast::visitor::{self, Visitor};
 use ruff_python_ast::{
     BoolOp, ElifElseClause, ExceptHandler, Expr, FStringPartRef, MatchCase, Pattern, Stmt, StmtIf,
@@ -13,6 +15,9 @@ use ruff_python_ast::{
 };
 use ruff_text_size::{Ranged, TextSize};
 
+use crate::consts311::{self, Code, Scope as ConstScope};
+use crate::fold;
+use crate::python::PythonVersion;
 use crate::source::Source;
 
 pub struct StatementFacts {
@@ -69,12 +74,15 @@ enum Frame {
 
 struct Walker<'a> {
     source: &'a Source,
+    version: PythonVersion,
     future_annotations: bool,
     frames: Vec<Frame>,
     facts: StatementFacts,
+    /// Whether the compiler keeps each statement, by start offset: 3.11 only.
+    live_at: HashMap<TextSize, bool>,
 }
 
-pub fn collect(body: &[Stmt], source: &Source) -> StatementFacts {
+pub fn collect(body: &[Stmt], source: &Source, version: PythonVersion) -> StatementFacts {
     let future_annotations = body.iter().any(|stmt| match stmt {
         Stmt::ImportFrom(import) => {
             import
@@ -90,8 +98,10 @@ pub fn collect(body: &[Stmt], source: &Source) -> StatementFacts {
     });
     let mut walker = Walker {
         source,
+        version,
         future_annotations,
         frames: Vec::new(),
+        live_at: HashMap::new(),
         facts: StatementFacts {
             starts: Vec::new(),
             docstrings: Vec::new(),
@@ -105,7 +115,8 @@ pub fn collect(body: &[Stmt], source: &Source) -> StatementFacts {
         live: true,
         silent: false,
     };
-    walker.body(body, context);
+    let completes = walker.body(body, context);
+    walker.keep_dead_code_objects(body, ConstScope::Module, completes);
     walker.facts
 }
 
@@ -159,7 +170,12 @@ fn pattern_is_irrefutable(mut pattern: &Pattern) -> bool {
 
 /// Whether a test can come out true, and whether it can come out false, as the
 /// compiler sees it: it folds jumps on constants and on nothing else.
-fn outcomes(test: &Expr) -> (bool, bool) {
+fn outcomes(test: &Expr, version: PythonVersion) -> (bool, bool) {
+    if version < PythonVersion::PY314
+        && let Some(truthy) = fold::truthiness(test, version)
+    {
+        return (truthy, !truthy);
+    }
     match test {
         Expr::BooleanLiteral(literal) => (literal.value, !literal.value),
         Expr::NoneLiteral(_) => (false, true),
@@ -184,11 +200,15 @@ fn outcomes(test: &Expr) -> (bool, bool) {
                     }
                 }
             }
+            if empty && version < PythonVersion::PY313 {
+                // Not yet a constant: it compiles to an empty string build.
+                return (true, true);
+            }
             (!empty, empty)
         }
         Expr::Name(name) if name.id.as_str() == "__debug__" => (true, false),
         Expr::UnaryOp(unary) if unary.op == UnaryOp::Not => {
-            let (can_be_true, can_be_false) = outcomes(&unary.operand);
+            let (can_be_true, can_be_false) = outcomes(&unary.operand, version);
             (can_be_false, can_be_true)
         }
         Expr::BoolOp(bool_op) => {
@@ -201,7 +221,7 @@ fn outcomes(test: &Expr) -> (bool, bool) {
                 if !reached {
                     break;
                 }
-                let (can_be_true, can_be_false) = outcomes(value);
+                let (can_be_true, can_be_false) = outcomes(value, version);
                 let (goes_on, leaves) = if is_and {
                     (can_be_true, can_be_false)
                 } else {
@@ -217,9 +237,9 @@ fn outcomes(test: &Expr) -> (bool, bool) {
             }
         }
         Expr::If(conditional) => {
-            let (test_true, test_false) = outcomes(&conditional.test);
-            let (body_true, body_false) = outcomes(&conditional.body);
-            let (else_true, else_false) = outcomes(&conditional.orelse);
+            let (test_true, test_false) = outcomes(&conditional.test, version);
+            let (body_true, body_false) = outcomes(&conditional.body, version);
+            let (else_true, else_false) = outcomes(&conditional.orelse, version);
             (
                 (test_true && body_true) || (test_false && else_true),
                 (test_true && body_false) || (test_false && else_false),
@@ -245,6 +265,14 @@ pub fn constant_truthiness(expr: &Expr) -> Option<bool> {
         Expr::BytesLiteral(bytes) => !bytes.value.is_empty(),
         _ => return None,
     })
+}
+
+fn deletes_nothing(target: &Expr) -> bool {
+    match target {
+        Expr::Tuple(tuple) => tuple.elts.iter().all(deletes_nothing),
+        Expr::List(list) => list.elts.iter().all(deletes_nothing),
+        _ => false,
+    }
 }
 
 fn is_docstring(stmt: &Stmt) -> bool {
@@ -383,14 +411,20 @@ impl Walker<'_> {
             end: self.line(stmt.end()),
         });
 
+        self.code_object(stmt, body, context.live, scope);
+    }
+
+    /// Walks the code object a definition compiles to.
+    fn code_object(&mut self, stmt: &Stmt, body: &[Stmt], live: bool, scope: Scope) {
         let name = match stmt {
             Stmt::FunctionDef(def) => def.name.as_str(),
             Stmt::ClassDef(def) => def.name.as_str(),
-            _ => unreachable!("definition() takes a function or a class"),
+            _ => unreachable!("code_object() takes a function or a class"),
         };
         let silent = name == "__annotate__";
-        if silent && context.live {
-            let mut nested = self.nested_code_lines(false);
+        if silent && live {
+            // Before 3.12 comprehensions are code objects of their own too.
+            let mut nested = self.nested_code_lines(self.version < PythonVersion::PY312);
             nested.visit_body(body);
             self.facts.starts.extend(nested.lines);
         }
@@ -399,19 +433,60 @@ impl Walker<'_> {
         let inner = Context {
             scope,
             conditional: false,
-            live: context.live,
+            live,
             silent,
         };
-        match body.split_first() {
+        let completes = match body.split_first() {
             // A function's docstring is a constant of its code object: no code runs for it.
             Some((first, rest)) if scope == Scope::Function && is_docstring(first) => {
-                self.body(rest, inner);
+                self.body(rest, inner)
             }
-            _ => {
-                self.body(body, inner);
+            _ => self.body(body, inner),
+        };
+        self.frames = outer_frames;
+        if live {
+            let scope = match scope {
+                Scope::Class => ConstScope::Class { name },
+                _ => ConstScope::Function,
+            };
+            self.keep_dead_code_objects(body, scope, completes);
+        }
+    }
+
+    /// 3.11 keeps some code objects that were compiled in dead code.
+    fn keep_dead_code_objects(&mut self, body: &[Stmt], scope: ConstScope, completes: bool) {
+        if self.version != PythonVersion::PY311 {
+            return;
+        }
+        let survivors = consts311::survivors(
+            body,
+            scope,
+            &self.live_at,
+            completes,
+            self.future_annotations,
+        );
+        for code in survivors {
+            match code {
+                Code::Expr(expr) => {
+                    let mut nested = self.nested_code_lines(true);
+                    nested.visit_expr(expr);
+                    self.facts.starts.extend(nested.lines);
+                }
+                Code::Def(stmt) => {
+                    // Its code starts at the first decorator.
+                    self.facts.starts.push(self.line(stmt.start()));
+                    match stmt {
+                        Stmt::FunctionDef(def) => {
+                            self.code_object(stmt, &def.body, true, Scope::Function)
+                        }
+                        Stmt::ClassDef(def) => {
+                            self.code_object(stmt, &def.body, true, Scope::Class)
+                        }
+                        _ => unreachable!("only definitions are statements with code objects"),
+                    }
+                }
             }
         }
-        self.frames = outer_frames;
     }
 
     /// Whether a `break` here reaches the end of its loop.
@@ -442,7 +517,7 @@ impl Walker<'_> {
         clauses: &[ElifElseClause],
         context: Context,
     ) -> bool {
-        let (can_be_true, can_be_false) = outcomes(test);
+        let (can_be_true, can_be_false) = outcomes(test, self.version);
         let body_completes = self.nested(
             body,
             Context {
@@ -479,6 +554,9 @@ impl Walker<'_> {
 
     /// Records `stmt` and everything in it; returns whether control can pass it.
     fn stmt(&mut self, stmt: &Stmt, context: Context) -> bool {
+        if self.version == PythonVersion::PY311 {
+            self.live_at.insert(stmt.start(), context.live);
+        }
         let line = self.line(stmt.start());
         match stmt {
             Stmt::FunctionDef(def) => {
@@ -490,10 +568,18 @@ impl Walker<'_> {
                 context.live
             }
             Stmt::Global(_) | Stmt::Nonlocal(_) => context.live,
+            // `del ()` and `del []` delete nothing and compile to no code.
+            Stmt::Delete(delete) if delete.targets.iter().all(deletes_nothing) => context.live,
             Stmt::AnnAssign(assign) if assign.value.is_none() => {
                 let runs_code = match &*assign.target {
                     // The object of `self.x: int` or `xs[0]: int` is evaluated.
                     Expr::Attribute(_) | Expr::Subscript(_) => true,
+                    // Before 3.14 annotations outside functions are evaluated
+                    // eagerly, and stored when the target is a bare name.
+                    Expr::Name(_) if self.version < PythonVersion::PY314 => {
+                        context.scope != Scope::Function
+                            && (assign.simple || !self.future_annotations)
+                    }
                     Expr::Name(_) if assign.simple => match context.scope {
                         Scope::Module => true,
                         Scope::Class => {
@@ -527,7 +613,7 @@ impl Walker<'_> {
             }
             Stmt::Assert(assert) => {
                 self.start(context, line);
-                context.live && outcomes(&assert.test).0
+                context.live && outcomes(&assert.test, self.version).0
             }
             Stmt::If(StmtIf {
                 test,
@@ -540,7 +626,7 @@ impl Walker<'_> {
             }
             Stmt::While(node) => {
                 self.start(context, line);
-                let (can_be_true, can_be_false) = outcomes(&node.test);
+                let (can_be_true, can_be_false) = outcomes(&node.test, self.version);
                 self.frames.push(Frame::Loop { breaks: false });
                 self.nested(
                     &node.body,
@@ -614,8 +700,10 @@ impl Walker<'_> {
                         },
                         pattern_line,
                     );
-                    let (guard_true, guard_false) =
-                        case.guard.as_deref().map_or((true, false), outcomes);
+                    let (guard_true, guard_false) = case
+                        .guard
+                        .as_deref()
+                        .map_or((true, false), |guard| outcomes(guard, self.version));
                     let refutable = !pattern_is_irrefutable(&case.pattern);
                     if case_is_irrefutable(case) {
                         self.irrefutable_case(case);

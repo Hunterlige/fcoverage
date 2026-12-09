@@ -5,13 +5,16 @@ mod arcs;
 mod cli;
 mod combine;
 mod config;
+mod consts311;
 mod data;
 mod dump;
+mod fold;
 mod html;
 mod json;
 mod lcov;
 mod paths;
 mod pyregex;
+mod python;
 mod regions;
 mod report;
 mod results;
@@ -38,6 +41,7 @@ use config::Config;
 use data::CoverageData;
 use paths::{GlobMatcher, PathAliases};
 use pyregex::LineRegex;
+use python::PythonVersion;
 use report::Results;
 
 const EXIT_ERROR: u8 = 1;
@@ -146,17 +150,7 @@ fn delegate(command: Command, args: &[String]) -> Result<ExitCode, String> {
     } else {
         "debug"
     };
-    let python = env::var_os("FCOVERAGE_PYTHON")
-        .map(PathBuf::from)
-        .or_else(|| {
-            let exe = env::current_exe().ok()?;
-            let dir = exe.parent()?;
-            ["python", "python3"]
-                .iter()
-                .map(|n| dir.join(n))
-                .find(|p| p.exists())
-        })
-        .unwrap_or_else(|| PathBuf::from("python3"));
+    let python = python::interpreter();
     let mut child = std::process::Command::new(&python);
     child.args(["-m", "coverage", name]).args(args);
     #[cfg(unix)]
@@ -344,7 +338,8 @@ fn report_command(
         config.fail_under = fail_under;
     }
 
-    let analyzed = analyze_all(&config, &data, &args, &cwd, command);
+    let version = python::version()?;
+    let analyzed = analyze_all(&config, &data, &args, &cwd, command, version);
     let outcomes = match analyzed.and_then(|outcomes| {
         if let Ok(path) = env::var("FCOVERAGE_DUMP_ANALYSIS") {
             dump::write(&path, &outcomes).map_err(|err| format!("Couldn't write {path}: {err}"))?;
@@ -391,7 +386,15 @@ fn report_command(
                 .map_err(|err| format!("Couldn't write the report: {err}"))?;
             total
         }
-        Command::Html => html::write(&config, &reported, has_arcs, &data, &cwd, options.quiet)?,
+        Command::Html => html::write(
+            &config,
+            &reported,
+            has_arcs,
+            &data,
+            &cwd,
+            options.quiet,
+            version,
+        )?,
         _ => unreachable!(),
     };
 
@@ -449,6 +452,7 @@ fn analyze_all(
     morfs: &[String],
     cwd: &Path,
     command: Command,
+    version: PythonVersion,
 ) -> Result<Vec<FileOutcome>, String> {
     let regexes = Regexes {
         exclude: match config.exclude_list.as_slice() {
@@ -523,13 +527,17 @@ fn analyze_all(
                 };
                 let file = data.file(&key).unwrap_or(&nothing);
                 let measured = data.measured(file, allowed.as_deref());
-                let outcome =
-                    analysis::analyze_file(&filename, regexes, data.has_arcs, want_regions).map(
-                        |analysis| {
-                            let results = report::results(&analysis, &measured);
-                            (analysis, results)
-                        },
-                    );
+                let outcome = analysis::analyze_file(
+                    &filename,
+                    regexes,
+                    data.has_arcs,
+                    want_regions,
+                    version,
+                )
+                .map(|analysis| {
+                    let results = report::results(&analysis, &measured);
+                    (analysis, results)
+                });
                 let contexts =
                     show_contexts.then(|| data.contexts_by_lineno(file, allowed.as_deref()));
                 FileOutcome {

@@ -76,6 +76,31 @@ TESTS = [
     "0x0",
     "None is None",
     "0 if 1 else x",
+    "-0",
+    "1-1",
+    "~0",
+    "(0,)",
+    "((),)",
+    "2**3",
+    "2**200",
+    "0**1",
+    "'a'*0",
+    "(1,) * 0",
+    "() + ()",
+    "1/0",
+    "3 % 3",
+    "'%s' % ''",
+    "(1,2)[0]",
+    "'ab'[0]",
+    "b'a'[0]",
+    "-0.0",
+    "1 << 2",
+    "True + 0",
+    "not ()",
+    "() or x",
+    "f'' ''",
+    "f'' 'a'",
+    "f'' f''",
 ]
 
 SNIPPETS: dict[str, str] = {
@@ -903,8 +928,65 @@ def g(
     return 1
 x: A[int, lambda v: v]
 (y): A[int, lambda v: v]
+""",
+    # Python 3.12 syntax, kept apart so older Pythons still parse the rest.
+    "annotation_code_objects_type_params": """\
 type X = A[int, lambda: 1]
 def h[T: (lambda: 1)](x: T): return x
+""",
+    # 3.11 keeps a code object compiled in dead code when live code loads a
+    # constant added after it.
+    "dead_code_objects_kept": """\
+if 0:
+    @dec
+    def f(a=lambda: 1):
+        x = 1
+        if 0:
+            y = lambda: 2
+        return x
+    class C(Base):
+        z: int = 1
+    g = [i for i in x]
+z = 'later'
+""",
+    "dead_code_objects_trimmed": """\
+def f(x):
+    y = 1
+    if 0:
+        a = (i for i in x)
+        b = lambda: 1
+    return y
+def g(x):
+    "doc"
+    while 0:
+        a = lambda: 1
+def h(x):
+    return 1
+    a = lambda: 2
+""",
+    "dead_code_objects_keywords": """\
+class K:
+    def m(self, x):
+        if False:
+            stack = [f for f in x]
+        print(x, sep='')
+""",
+    "del_nothing": "x = 1\ndel ()\ndel [], ((), [])\ndel x, ()\ndef f():\n    del ()\n",
+    "future_annotations": """\
+from __future__ import annotations
+class K:
+    a: int
+    (b): int
+    c: A[int, lambda v: v]
+    if x:
+        d: int
+def f():
+    e: int
+    (g): A[lambda: 1]
+h: int
+(i): int
+j: A[lambda: 1]
+x.k: int
 """,
     "named_annotate": """\
 def __annotate__(format):
