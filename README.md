@@ -1,13 +1,12 @@
 [![PyPI](https://badge.fury.io/py/fcoverage.svg)](https://pypi.org/project/fcoverage/)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![Python versions](https://img.shields.io/badge/python-3.11%20%7C%203.12%20%7C%203.13%20%7C%203.14-blue)](https://pypi.org/project/fcoverage/)
+[![Python versions](https://img.shields.io/badge/python-3.14-blue)](https://pypi.org/project/fcoverage/)
 
 # fcoverage
 
-A fast, drop-in replacement for `coverage xml` and `coverage json`, written in Rust. It
-reads the same `.coverage` file and `[tool.coverage.*]` config as coverage.py 7.17.5 on
-CPython 3.14 and writes the same `coverage.xml` or `coverage.json`, byte for byte apart
-from the timestamp.
+A fast, drop-in replacement for the `coverage` command, written in Rust. It reads the
+same `.coverage` files and config as coverage.py 7.17.5 on CPython 3.14, takes the same
+options, and prints and writes the same output, byte for byte apart from timestamps.
 
 <p align="center">
   <picture align="center">
@@ -29,29 +28,32 @@ pip install fcoverage
 
 ## Usage
 
+Replace `coverage` with `fcoverage`:
+
 ```bash
-fcoverage xml [--data-file PATH] [-o PATH] [--rcfile PATH]
-fcoverage json [--data-file PATH] [-o PATH] [--rcfile PATH] [--pretty-print]
+fcoverage combine
+fcoverage report -m
+fcoverage xml -o coverage.xml
+fcoverage html
 ```
+
+`report`, `xml`, `json`, `lcov`, `html`, `combine`, `erase`, and `help` run in Rust.
+`run` and `debug` hand their arguments to `python -m coverage`, using the Python in
+`FCOVERAGE_PYTHON`, else the `python` next to the fcoverage binary, else `python3`.
+`annotate` is not supported, since coverage.py marks it obsolete.
 
 ## How it works
 
-Most of the time `coverage xml` and `coverage json` take goes to analyzing source files in
-Python. fcoverage does the same analysis with ruff's parser, in parallel. It models which
+Most of the time a coverage.py report takes goes to analyzing source files in Python. fcoverage does the same analysis with ruff's parser, in parallel. It models which
 lines CPython 3.14 compiles code for and ports coverage.py's branch analysis, its function
-and class regions, and both report layouts.
+and class regions, and every report layout.
 
 ## Limitations
 
 fcoverage stops with an error rather than write a report that could differ. It rejects:
 
-- config outside TOML (`.coveragerc`, `setup.cfg`, `tox.ini`)
-- `[tool.coverage.paths]`, `run.plugins`, `run.relative_files`, `run.source`,
-  `report.contexts`, and `json.show_contexts`
+- `run.plugins`, because plugins are Python code
 - source encodings other than UTF-8, ASCII, or Latin-1
-
-Exclusion patterns use Rust regex syntax, and parse error messages are worded
-differently.
 
 ## License
 

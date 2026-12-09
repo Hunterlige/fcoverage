@@ -1,9 +1,9 @@
-//! A port of coverage.py's `AstArcAnalyzer`: the arcs a file's code can take.
-//!
-//! Every line here is already the first line of its statement. An expression
-//! always sits on its statement's logical line, so coverage.py's per-node line
-//! lookups (`_line__Assign`, `_line__Dict`, ...) all reduce to the statement's
-//! own first line.
+// A port of coverage.py's `AstArcAnalyzer`: the arcs a file's code can take.
+//
+// Every line here is already the first line of its statement. An expression
+// always sits on its statement's logical line, so coverage.py's per-node line
+// lookups (`_line__Assign`, `_line__Dict`, ...) all reduce to the statement's
+// own first line.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,28 +16,31 @@ use crate::tokens::Multiline;
 
 pub type Arc = (i32, i32);
 
-/// The lines arcs can start from to leave a statement.
+// The lines arcs can start from to leave a statement.
 type Exits = Vec<i32>;
 
 pub struct ArcFacts {
     pub arcs: HashSet<Arc>,
-    /// Arcs to rewrite (or, for `None`, to drop) so that leaving a `with`
-    /// doesn't show as a jump back to its first line.
+    // Arcs to rewrite (or, for `None`, to drop) so that leaving a `with`
+    // doesn't show as a jump back to its first line.
     pub with_jump_fixers: HashMap<Arc, Option<Arc>>,
+    // What coverage.py says an arc out of a module, class or function does.
+    pub actions: HashMap<Arc, String>,
 }
 
 enum Block {
     Loop { start: i32, break_exits: Exits },
-    Function { start: i32 },
+    Function { start: i32, name: String },
     Try { handler_start: Option<i32> },
 }
 
 struct Analyzer<'a> {
     source: &'a Source,
     multiline: &'a Multiline,
-    /// Indexed by line: does a statement start here?
+    // Indexed by line: does a statement start here?
     statements: &'a [bool],
     arcs: HashSet<Arc>,
+    actions: HashMap<Arc, String>,
     blocks: Vec<Block>,
     current_with_starts: HashSet<i32>,
     all_with_starts: HashSet<i32>,
@@ -56,6 +59,7 @@ pub fn analyze(
         multiline,
         statements,
         arcs: HashSet::new(),
+        actions: HashMap::new(),
         blocks: Vec::new(),
         current_with_starts: HashSet::new(),
         all_with_starts: HashSet::new(),
@@ -68,6 +72,7 @@ pub fn analyze(
     Ok(ArcFacts {
         arcs: analyzer.arcs,
         with_jump_fixers,
+        actions: analyzer.actions,
     })
 }
 
@@ -77,7 +82,7 @@ fn union(exits: &mut Exits, more: Exits) {
     exits.dedup();
 }
 
-/// coverage.py's `is_constant_test_expr`: `(is_constant, value)`.
+// coverage.py's `is_constant_test_expr`: `(is_constant, value)`.
 fn is_constant_test_expr(expr: &Expr) -> (bool, bool) {
     if let Some(value) = constant_truthiness(expr) {
         return (true, value);
@@ -121,24 +126,32 @@ impl Analyzer<'_> {
         }
     }
 
+    fn add_arc_doing(&mut self, start: i32, end: i32, action: String) {
+        self.actions.entry((start, end)).or_insert(action);
+        self.add_arc(start, end);
+    }
+
     fn module(&mut self, body: &[Stmt]) {
         let start = self.multiline.first(1);
         if body.is_empty() {
             self.add_arc(start, -start);
         } else {
             for exit in self.process_body(body, Vec::new()) {
-                self.add_arc(exit, -start);
+                self.add_arc_doing(exit, -start, "exit the module".to_string());
             }
         }
     }
 
-    /// Analyzes every function and class under `body` as its own code object.
+    // Analyzes every function and class under `body` as its own code object.
     fn nested_code_objects(&mut self, body: &[Stmt]) {
         for stmt in body {
             match stmt {
                 Stmt::FunctionDef(def) => {
                     let start = self.line(stmt.start());
-                    self.blocks.push(Block::Function { start });
+                    self.blocks.push(Block::Function {
+                        start,
+                        name: def.name.to_string(),
+                    });
                     let exits = self.process_body(&def.body, Vec::new());
                     self.process_return_exits(&exits);
                     self.blocks.pop();
@@ -147,7 +160,7 @@ impl Analyzer<'_> {
                 Stmt::ClassDef(def) => {
                     let start = self.line(stmt.start());
                     for exit in self.process_body(&def.body, Vec::new()) {
-                        self.add_arc(exit, -start);
+                        self.add_arc_doing(exit, -start, format!("exit class '{}'", def.name));
                     }
                     self.nested_code_objects(&def.body);
                 }
@@ -221,26 +234,32 @@ impl Analyzer<'_> {
 
     fn process_raise_exits(&mut self, exits: &[i32]) {
         let target = self.blocks.iter().rev().find_map(|block| match block {
-            Block::Function { start } => Some(Some(-*start)),
+            Block::Function { start, name } => Some(Some((
+                -*start,
+                Some(format!("except from function '{name}'")),
+            ))),
             // A `try` with only a `finally` takes the raise and adds no arc.
-            Block::Try { handler_start } => Some(*handler_start),
+            Block::Try { handler_start } => Some(handler_start.map(|start| (start, None))),
             Block::Loop { .. } => None,
         });
-        if let Some(Some(target)) = target {
+        if let Some(Some((target, action))) = target {
             for exit in exits {
-                self.add_arc(*exit, target);
+                match &action {
+                    Some(action) => self.add_arc_doing(*exit, target, action.clone()),
+                    None => self.add_arc(*exit, target),
+                }
             }
         }
     }
 
     fn process_return_exits(&mut self, exits: &[i32]) {
-        let function_start = self.blocks.iter().rev().find_map(|block| match block {
-            Block::Function { start } => Some(*start),
+        let function = self.blocks.iter().rev().find_map(|block| match block {
+            Block::Function { start, name } => Some((*start, name.clone())),
             _ => None,
         });
-        if let Some(start) = function_start {
+        if let Some((start, name)) = function {
             for exit in exits {
-                self.add_arc(*exit, -start);
+                self.add_arc_doing(*exit, -start, format!("return from function '{name}'"));
             }
         }
     }
@@ -252,7 +271,7 @@ impl Analyzer<'_> {
         }
     }
 
-    /// The arc starts leaving `stmt`, whose first line is `here`.
+    // The arc starts leaving `stmt`, whose first line is `here`.
     fn node_exits(&mut self, stmt: &Stmt, here: i32) -> Exits {
         match stmt {
             Stmt::Break(_) => {
@@ -399,7 +418,7 @@ impl Analyzer<'_> {
         vec![main_line]
     }
 
-    /// `start` is the line of an `if` or `elif`; `clauses` are the ones after it.
+    // `start` is the line of an `if` or `elif`; `clauses` are the ones after it.
     fn if_chain(
         &mut self,
         start: i32,

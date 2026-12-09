@@ -1,15 +1,14 @@
-//! The Cobertura XML of coverage.py's `xmlreport.py`, written byte for byte
-//! as `xml.dom.minidom`'s `toprettyxml` writes it.
+// The Cobertura XML of coverage.py's `xmlreport.py`, written byte for byte
+// as `xml.dom.minidom`'s `toprettyxml` writes it.
 
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
 use crate::analysis::FileAnalysis;
+use crate::data::COVERAGE_VERSION;
 use crate::paths::HumanKey;
 use crate::report::Results;
 
-/// The coverage.py release whose report format this reproduces.
-pub const COVERAGE_VERSION: &str = "7.17.5";
 const DTD_URL: &str =
     "https://raw.githubusercontent.com/cobertura/web/master/htdocs/xml/coverage-04.dtd";
 
@@ -30,7 +29,7 @@ impl Totals {
     }
 }
 
-/// One file's `<line>` elements and its totals.
+// One file's `<line>` elements and its totals.
 pub struct ClassLines {
     pub xml: String,
     pub totals: Totals,
@@ -38,8 +37,8 @@ pub struct ClassLines {
 
 #[derive(Default)]
 struct Package {
-    /// `<class>` elements by relative file name; a later file with the same
-    /// name replaces the element but both count in the totals.
+    // `<class>` elements by relative file name; a later file with the same
+    // name replaces the element but both count in the totals.
     classes: BTreeMap<String, String>,
     totals: Totals,
 }
@@ -49,7 +48,7 @@ pub struct Report {
     packages: BTreeMap<String, Package>,
 }
 
-/// coverage.py's `rate`: never "0" or "1" unless exactly so.
+// coverage.py's `rate`: never "0" or "1" unless exactly so.
 fn rate(hit: usize, num: usize) -> String {
     if num == 0 || hit == num {
         return "1".to_string();
@@ -147,21 +146,25 @@ pub fn class_lines(analysis: &FileAnalysis, results: &Results) -> ClassLines {
 }
 
 impl Report {
-    /// Adds a file. `rel_name` is its path relative to its source root.
+    // Adds a file. `rel_name` is its path relative to its source root.
     pub fn add_class(
         &mut self,
         rel_name: &str,
         package_depth: usize,
+        cwd: &str,
         has_arcs: bool,
         class: &ClassLines,
     ) {
-        let (dirname, basename) = rel_name.rsplit_once('/').unwrap_or((".", rel_name));
-        let dirname = if dirname.is_empty() { "/" } else { dirname };
-        let package_name = dirname
+        let dirname = rel_name.rsplit_once('/').map_or(".", |(dir, _)| dir);
+        let dirname = if dirname.is_empty() { "." } else { dirname };
+        let package_dir = dirname
             .split('/')
             .take(package_depth)
             .collect::<Vec<_>>()
-            .join(".");
+            .join("/");
+        let package_name = package_dir.replace('/', ".");
+        let class_name = py_relpath(rel_name, &package_dir, cwd);
+        let basename = class_name.as_str();
 
         let totals = class.totals;
         let mut xml = String::with_capacity(class.xml.len() + 256);
@@ -191,7 +194,7 @@ impl Report {
         package.totals.add(totals);
     }
 
-    /// Renders the document; returns it with the total percentage covered.
+    // Renders the document; returns it with the total percentage covered.
     pub fn render(
         &self,
         source_paths: &[String],
@@ -297,11 +300,45 @@ impl Report {
     }
 }
 
-/// coverage.py's `neutralize_control`: unprintable characters become `?`.
+// coverage.py's `neutralize_control`: unprintable characters become `?`.
 pub fn neutralize_control(text: &str) -> String {
     text.chars()
         .map(|c| if c.is_control() { '?' } else { c })
         .collect()
+}
+
+// `os.path.relpath(path, start)`, both taken relative to `cwd`.
+fn py_relpath(path: &str, start: &str, cwd: &str) -> String {
+    let absolute = |p: &str| -> Vec<String> {
+        let joined = if p.starts_with('/') {
+            p.to_string()
+        } else {
+            format!("{cwd}/{p}")
+        };
+        let mut parts: Vec<String> = Vec::new();
+        for part in joined.split('/') {
+            match part {
+                "" | "." => {}
+                ".." => {
+                    parts.pop();
+                }
+                other => parts.push(other.to_string()),
+            }
+        }
+        parts
+    };
+    let (path, start) = (
+        absolute(path),
+        absolute(if start.is_empty() { "." } else { start }),
+    );
+    let common = path.iter().zip(&start).take_while(|(a, b)| a == b).count();
+    let mut parts: Vec<String> = vec!["..".to_string(); start.len() - common];
+    parts.extend(path[common..].iter().cloned());
+    if parts.is_empty() {
+        ".".to_string()
+    } else {
+        parts.join("/")
+    }
 }
 
 #[cfg(test)]

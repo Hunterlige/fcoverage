@@ -1,0 +1,23 @@
+Usage: fcoverage debug <topic>
+
+Display information about the internals of coverage.py, for diagnosing
+problems. Topics are:
+
+'config' to show configuration settings.
+
+'data [filenames]' to summarize data files.
+
+'premain' to show what is calling coverage.
+
+'pybehave' to show internal flags describing Python behavior.
+
+'sqlite' to show SQLite compilation options.
+
+'sys' to show installation information.
+
+Options:
+  --debug=OPTS     Debug options, separated by commas. [env: COVERAGE_DEBUG]
+  -h, --help       Get help on this command.
+  --rcfile=RCFILE  Specify configuration file. By default '.coveragerc',
+                   'setup.cfg', 'tox.ini', and 'pyproject.toml' are tried.
+                   [env: COVERAGE_RCFILE]
